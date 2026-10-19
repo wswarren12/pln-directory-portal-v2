@@ -6,8 +6,9 @@ import { useAlignmentAssetsAnalytics } from '@/analytics/alignment-assets.analyt
 import type { PlaaHomeProps } from './home.types';
 import { formatNumber } from './home.types';
 import NavAreaChart from './nav-area-chart';
-import { activitiesData } from '../activities/data';
-import { UNDERUTILIZED_RATIO } from '../leaderboard/leaderboard.mapper';
+import { activitiesData, isOpenActivity } from '../activities/data';
+import { useIsInfraMember } from '@/services/plaa/hooks/useIsInfraMember';
+import { isUnderutilized, normalizeCategory } from '../leaderboard/leaderboard.mapper';
 import PlaaProspectBanner from './plaa-prospect-banner';
 import PlaaDisclaimerBox from './plaa-disclaimer-box';
 import {
@@ -39,12 +40,12 @@ const MODES: Record<string, { label: string; icon: Icon; tone: string }> = {
   'Manual Review': { label: 'Manual Review', icon: CheckCircle, tone: 'confirm' },
 };
 
-const normaliseCategory = (value: string) => value.toLowerCase().replace(/[^a-z]/g, '');
 const NAV_DELTA_MONTHS = 3;
 
 export default function PlaaHome({ round, trust, variant }: PlaaHomeProps) {
   const router = useRouter();
   const { onNavMenuClicked } = useAlignmentAssetsAnalytics();
+  const isInfraMember = useIsInfraMember();
 
   const isMember = variant === 'member';
 
@@ -102,22 +103,13 @@ export default function PlaaHome({ round, trust, variant }: PlaaHomeProps) {
   const prior = monthly.length > NAV_DELTA_MONTHS ? monthly[monthly.length - 1 - NAV_DELTA_MONTHS] : undefined;
   const navDelta = latest && prior && prior.nav !== 0 ? ((latest.nav - prior.nav) / prior.nav) * 100 : undefined;
 
-  const categoryPoints = new Map(round.chart.map((entry) => [normaliseCategory(entry.name), entry.value]));
+  const categoryPoints = new Map(round.chart.map((entry) => [normalizeCategory(entry.name), entry.value]));
   const busiestCategory = Math.max(...round.chart.map((entry) => entry.value), 0);
   const isUnderutilised = (category: string) =>
-    busiestCategory > 0 &&
-    (categoryPoints.get(normaliseCategory(category)) ?? 0) < busiestCategory * UNDERUTILIZED_RATIO;
+    isUnderutilized(categoryPoints.get(normalizeCategory(category)) ?? 0, busiestCategory);
 
-  // Use the same catalog records (including IDs and metadata) as the Activities page.
-  // Never promote the legacy restricted AI-app destination, even if its sunset flag changes.
   const teaserActivities = activitiesData.activities
-    .filter(
-      (activity) =>
-        !activity.isSunset &&
-        activity.id !== 'build-ai-app' &&
-        (activity.activity.trim().toLowerCase() !== 'build an ai app' ||
-          (activity.cta === 'submit' && activity.audience === 'all-plaa-participants')),
-    )
+    .filter((activity) => isOpenActivity(activity, isInfraMember))
     .sort((a, b) => {
       const boost = Number(isUnderutilised(b.category)) - Number(isUnderutilised(a.category));
       return boost !== 0 ? boost : parseInt(b.points, 10) - parseInt(a.points, 10);

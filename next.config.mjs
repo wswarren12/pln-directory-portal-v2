@@ -1,11 +1,18 @@
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { withPostHogConfig } from '@posthog/nextjs-config';
+import aiSearchRedirects from './utils/ai-search-redirects.js';
+import legacyJobBoardRedirects from './utils/legacy-job-board-redirects.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
 /** @type {import('next').NextConfig} */
 const nextConfig = {
+  // The Docker image (see Dockerfile) sets NEXT_OUTPUT_STANDALONE=1 so that
+  // `next build` emits `.next/standalone`: the server plus only the traced
+  // node_modules it needs. Vercel and local builds keep the default output.
+  output: process.env.NEXT_OUTPUT_STANDALONE === '1' ? 'standalone' : undefined,
+
   // DELETE WITH: the `design-canvas/` folder.
   // The canvas capture runs a production build to photograph its frames. Without
   // this line CANVAS_BUILD_DIR is ignored, that build overwrites `.next`, and it
@@ -104,6 +111,8 @@ const nextConfig = {
         destination: '/spotlight/:slug',
         permanent: true,
       },
+      ...aiSearchRedirects.AI_SEARCH_REDIRECTS,
+      ...legacyJobBoardRedirects.LEGACY_JOB_BOARD_REDIRECTS,
     ];
   },
   env: {

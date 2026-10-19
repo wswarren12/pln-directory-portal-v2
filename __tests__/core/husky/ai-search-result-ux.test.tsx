@@ -24,12 +24,14 @@ jest.mock('@/analytics/husky.analytics', () => ({
 jest.mock('next/navigation', () => ({
   useParams: () => ({ id: 'thread-1' }),
   useRouter: () => ({ push: jest.fn() }),
-  usePathname: () => '/husky/chat/thread-1',
+  usePathname: () => '/ai-search/thread-1',
   useSearchParams: () => new URLSearchParams(),
 }));
 
-jest.mock('@/components/page/husky/sidebar', () => ({
+jest.mock('@/components/page/husky/Sidebar', () => ({
   Sidebar: ({ children }: { children: React.ReactNode }) => <div>{children}</div>,
+}));
+jest.mock('@/components/page/husky/hooks/useSidebar', () => ({
   useSidebar: () => ({
     toggleSidebar: jest.fn(),
     state: 'expanded',
@@ -57,9 +59,9 @@ import { Markdown } from '@/components/common/Markdown';
 import HuskySourceCard from '@/components/core/husky/husky-source-card';
 import { DirectoryResultCards } from '@/components/core/application-search/components/DirectoryResultCards';
 import cards from '@/components/core/application-search/components/DirectoryResultCards/DirectoryResultCards.module.scss';
-import ChatMessageActions from '@/components/page/husky/chat-actions';
-import ChatHeader from '@/components/page/husky/chat-header';
-import AppSidebar from '@/components/page/husky/app-sidebar';
+import { ChatMessageActions } from '@/components/page/husky/Chat/components/Messages/components/PreviewMessage/components/ChatMessageActions';
+import { ChatTitleBar } from '@/components/page/husky/Chat/components/ChatTitleBar';
+import { AppSidebar } from '@/components/page/husky/AppSidebar';
 
 const newsRef = {
   index: 1,
@@ -106,6 +108,28 @@ describe('AI search citations and sources', () => {
     expect(link).toHaveAttribute('href', '/home?news=news-1');
     expect(screen.queryByText('https://news.example/acme')).not.toBeInTheDocument();
   });
+
+  it('shows only the cited team when a source title still contains the whole team line', () => {
+    const title = 'Teams: Speculative Technologies (Ancestor) [TeamLink](/teams/spec), Synchron (Ancestor)';
+    render(<HuskySourceCard sourceRefs={[{ index: 1, title, type: 'team', directoryLink: '/teams/synchron' }]} />);
+
+    const link = screen.getByRole('link', { name: 'Synchron (Ancestor)' });
+    expect(link).toHaveAttribute('href', '/teams/synchron');
+    expect(screen.queryByText(/TeamLink/)).not.toBeInTheDocument();
+  });
+
+  it('splits a source that is a raw team line into one link per team', () => {
+    const line =
+      'Teams: Speculative Technologies (Ancestor) [TeamLink](/teams/spec), Science (Ancestor) [TeamLink](/teams/science)';
+    render(<HuskySourceCard sources={[line]} />);
+
+    expect(screen.getByRole('link', { name: 'Speculative Technologies (Ancestor)' })).toHaveAttribute(
+      'href',
+      '/teams/spec',
+    );
+    expect(screen.getByRole('link', { name: 'Science (Ancestor)' })).toHaveAttribute('href', '/teams/science');
+    expect(screen.queryByText(/TeamLink/)).not.toBeInTheDocument();
+  });
 });
 
 describe('AI search result cards', () => {
@@ -132,7 +156,6 @@ describe('AI search share controls', () => {
     render(
       <ChatMessageActions
         onQuestionEdit={jest.fn()}
-        onFeedback={jest.fn()}
         onRegenerate={jest.fn()}
         onCopyAnswer={jest.fn()}
         answer="answer"
@@ -147,13 +170,13 @@ describe('AI search share controls', () => {
     expect(screen.queryByText('Share entire thread')).not.toBeInTheDocument();
   });
 
-  it('does not offer share in the chat header menu', () => {
-    render(<ChatHeader showActions title="Storage teams" />);
+  it('keeps Share out of the chat title bar menu, which only deletes', async () => {
+    render(<ChatTitleBar chat={{ threadId: 'thread-1', title: 'Storage teams' }} />);
 
-    fireEvent.click(screen.getByRole('button', { name: 'more options' }));
+    fireEvent.click(screen.getByRole('button', { name: 'More actions for this chat' }));
 
-    expect(screen.queryByText('Share')).not.toBeInTheDocument();
-    expect(screen.getByText('Delete')).toBeInTheDocument();
+    expect(await screen.findByRole('menuitem', { name: 'Delete' })).toBeInTheDocument();
+    expect(screen.queryByRole('menuitem', { name: /Share/ })).not.toBeInTheDocument();
   });
 
   it('does not offer share on a sidebar thread', async () => {

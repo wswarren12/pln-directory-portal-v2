@@ -1,0 +1,9 @@
+/* "Contacted 2d ago", in the role line's caption colour. */
+.working {
+  font-size: 12px;
+  line-height: 16px;
+  color: var(--foreground-neutral-tertiary, #64748b);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}

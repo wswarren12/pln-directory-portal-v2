@@ -40,6 +40,10 @@ interface Props {
  * add new ones — a free-text criterion is a matching engine, and the postings
  * already say what the role asks for.
  *
+ * **The lead's own words are a separate option (2026-10-15).** The free-text
+ * field added here on 2026-10-13 (LAB-2819) read as one more criterion; it is
+ * a prompt the AI reads, so it moved to its own door and modal — AiBriefModal.
+ *
  * **The footer says what the change does.** "3 members meet at least 3 of the
  * 5 requirements" moves as boxes are ticked, so turning off "Senior or above"
  * visibly brings someone in, and it is also the one place the floor is stated

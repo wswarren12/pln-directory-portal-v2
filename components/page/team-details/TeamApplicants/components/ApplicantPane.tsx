@@ -1,7 +1,6 @@
 'use client';
 
-import { useState } from 'react';
-import { useQuery } from '@tanstack/react-query';
+import { type ReactNode, useState } from 'react';
 
 import { CvAttachmentLine } from '@/components/common/profile/StoredCv';
 import { CvPreviewModal } from '@/components/common/profile/StoredCv/CvPreviewModal';
@@ -24,11 +23,9 @@ import { ClockIcon } from '@/components/page/jobs/TeamGroupCard/component/ReferR
 import { isJobAspirantMember } from '@/components/page/member-details/job-aspirant-profile';
 import type { TeamApplicant } from '@/schema/team-applicants';
 import { useCurrentUserStore } from '@/services/auth/store';
-import { MembersQueryKeys } from '@/services/members/constants';
-import { getMember } from '@/services/members.service';
-import { isAdminUser } from '@/utils/user/isAdminUser';
 import { formatRelativeDays } from '@/utils/jobs.utils';
 
+import { useCandidateMember } from './useCandidateMember';
 import s from './ApplicantPane.module.scss';
 
 interface Props {
@@ -65,31 +62,38 @@ interface Props {
  * in sees exactly what they saw before.
  */
 export function ApplicantPane({ applicant, isLoggedIn }: Props) {
+  return (
+    <MemberProfilePane
+      memberUid={applicant.memberUid}
+      isLoggedIn={isLoggedIn}
+      section={<ApplicationSection applicant={applicant} />}
+    />
+  );
+}
+
+/**
+ * The profile sections around one section of the page's own: Application or
+ * Interest for someone who answered, Why suggested for someone the product
+ * proposes (LAB-2771). The section is what the lead came to read, so it shows
+ * even when the profile fails to load.
+ *
+ * `officeHours={false}` drops Office Hours for everyone (the Suggested tab,
+ * LAB-2837 feedback): a suggested person has not reached out, and a lead who
+ * wants to talk to them uses Contact, not their booking link.
+ */
+export function MemberProfilePane({
+  memberUid,
+  isLoggedIn,
+  section,
+  officeHours = true,
+}: {
+  memberUid: string;
+  isLoggedIn: boolean;
+  section: ReactNode;
+  officeHours?: boolean;
+}) {
   const { currentUser: userInfo } = useCurrentUserStore();
-  const isAdmin = isAdminUser(userInfo);
-
-  /* The same key and the same call the member page and the investor drawer
-     make, so a profile already read elsewhere in this session is a cache hit. */
-  const {
-    data: member,
-    isLoading,
-    isError,
-  } = useQuery({
-    queryKey: [MembersQueryKeys.GET_MEMBER, applicant.memberUid, isLoggedIn, userInfo?.uid],
-    queryFn: () =>
-      getMember(
-        applicant.memberUid,
-        { with: 'image,skills,location,teamMemberRoles.team' },
-        isLoggedIn,
-        userInfo,
-        !isAdmin,
-        true,
-      ),
-    enabled: !!applicant.memberUid,
-    select: (data) => data?.data?.formattedData,
-  });
-
-  const application = <ApplicationSection applicant={applicant} />;
+  const { data: member, isLoading, isError } = useCandidateMember(memberUid, isLoggedIn);
 
   if (isLoading) {
     return (
@@ -99,7 +103,7 @@ export function ApplicantPane({ applicant, isLoggedIn }: Props) {
     );
   }
 
-  /* The application still shows. It is the part this page owns, it is what the
+  /* The section still shows. It is the part this page owns, it is what the
      lead came to read, and a profile that failed to load is no reason to
      withhold the note somebody wrote. */
   if (isError || !member) {
@@ -108,7 +112,7 @@ export function ApplicantPane({ applicant, isLoggedIn }: Props) {
         <DetailsSectionGreyContentContainer>
           <NoDataBlock>This member’s profile could not be loaded.</NoDataBlock>
         </DetailsSectionGreyContentContainer>
-        {application}
+        {section}
       </div>
     );
   }
@@ -123,9 +127,9 @@ export function ApplicantPane({ applicant, isLoggedIn }: Props) {
         <ProfileDetails userInfo={userInfo} member={member} isLoggedIn={isLoggedIn} />
       </ProfileSection>
 
-      {application}
+      {section}
 
-      {!jobAspirant && (
+      {officeHours && !jobAspirant && (
         <ProfileSection name="Office Hours">
           <OfficeHoursDetails userInfo={userInfo} member={member} isLoggedIn={isLoggedIn} />
         </ProfileSection>

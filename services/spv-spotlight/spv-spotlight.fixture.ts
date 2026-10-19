@@ -12,6 +12,20 @@ const NETHOLABS: Omit<SpvSpotlight, 'slug' | 'status' | 'viewerAccess' | 'docSen
   description:
     'Netholabs builds digital mammals for neuroscience, drug discovery and mind uploading. Protocol Labs is leading an SPV into their round and opening it to a small group of outside investors.',
   supportEmail: 'spotlight@protocol.ai',
+  emailOnDataRoomRequest: false,
+  dataRoomEmailSent: false,
+  closesAt: '2026-10-31T00:00:00.000Z',
+  spvDetails: {
+    fundName: null,
+    investment: null,
+    targetSpvSize: null,
+    minimumInvestment: null,
+    managementFee: null,
+    carriedInterest: null,
+    expenseReserve: null,
+    investorEligibility: null,
+    liquidity: null,
+  },
   team: {
     uid: 'cm4a4qvi70008wt023l05k4q5',
     name: 'Netholabs',

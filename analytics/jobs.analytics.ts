@@ -537,8 +537,59 @@ export const useJobsAnalytics = () => {
     captureEvent(JOBS_ANALYTICS.ON_JOB_APPLICANT_EMAIL_CLICKED, { ...args });
   };
 
-  const onJobHiringTabChanged = (args: { team_id: string; job_id: string | null; tab: 'applied' | 'interested' }) => {
+  const onJobHiringTabChanged = (args: {
+    team_id: string;
+    job_id: string | null;
+    tab: 'applied' | 'interested' | 'suggested';
+  }) => {
     captureEvent(JOBS_ANALYTICS.ON_JOB_HIRING_TAB_CHANGED, { ...args });
+  };
+
+  /* LAB-2771. `count` is how many people the tab showed, so the funnel can
+     tell a role with suggestions from one without. LAB-2853: `source` is
+     'email' when the lead arrived from a suggested-candidates email (its
+     `utm_source`), else 'app'; `utm_content` says which link in it. */
+  const onJobSuggestedCandidatesViewed = (args: {
+    team_id: string;
+    job_id: string | null;
+    count: number;
+    source: 'email' | 'app';
+    utm_content: string | null;
+  }) => {
+    captureEvent(JOBS_ANALYTICS.ON_JOB_SUGGESTED_CANDIDATES_VIEWED, { ...args });
+  };
+
+  const onJobSuggestedCandidateOpened = (args: {
+    team_id: string;
+    job_id: string | null;
+    rank: number;
+    label: string;
+  }) => {
+    captureEvent(JOBS_ANALYTICS.ON_JOB_SUGGESTED_CANDIDATE_OPENED, { ...args });
+  };
+
+  /* LAB-2789: `interested` compares the contact rate of members who said
+     "I'm interested" with the other suggestions. LAB-2847: fires when the
+     server accepted a message sent through the platform (not on a 409). */
+  const onJobSuggestedCandidateContacted = (args: {
+    team_id: string;
+    job_id: string | null;
+    rank: number;
+    label: string;
+    interested: boolean;
+  }) => {
+    captureEvent(JOBS_ANALYTICS.ON_JOB_SUGGESTED_CANDIDATE_CONTACTED, { ...args });
+  };
+
+  /* LAB-2847: a lead saved which of the role's requirements count, after the
+     server accepted it. */
+  const onJobSuggestedCriteriaEdited = (args: {
+    team_id: string;
+    job_id: string | null;
+    enabled_count: number;
+    disabled_count: number;
+  }) => {
+    captureEvent(JOBS_ANALYTICS.ON_JOB_SUGGESTED_CRITERIA_EDITED, { ...args });
   };
 
   const onJobSaved = (args: { job_id: string; team_id: string; source: JobSurface }) => {
@@ -625,6 +676,10 @@ export const useJobsAnalytics = () => {
     onJobApplicantReviewFailed,
     onJobApplicantEmailClicked,
     onJobHiringTabChanged,
+    onJobSuggestedCandidatesViewed,
+    onJobSuggestedCandidateOpened,
+    onJobSuggestedCandidateContacted,
+    onJobSuggestedCriteriaEdited,
     onJobSaved,
     onJobUnsaved,
     onJobSaveFailed,

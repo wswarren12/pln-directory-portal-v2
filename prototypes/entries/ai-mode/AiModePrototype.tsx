@@ -41,6 +41,9 @@ import { buildCorpusScope } from '../ai-search/corpusScope';
 import hs from '../ai-search/AiSearchPrototype.module.scss';
 import demo from '../team-profile/TeamProfile.module.scss';
 
+import { AiSearchPage } from '../ai-search-page/AiSearchPage';
+import { withTitle, type SharedChat } from '../ai-search-page/mocks';
+
 import { AiModeSurface, type AiModeFrame, type AiModeRequest } from './AiModeSurface';
 import { seedThreads, threadTitle, whenLabel, type ChatThread } from './threads';
 
@@ -67,8 +70,11 @@ export default function AiModePrototype() {
   const [term, setTerm] = useState('');
   const [aiMode, setAiMode] = useState(false);
   const [request, setRequest] = useState<AiModeRequest | null>(null);
-  const [threads, setThreads] = useState<ChatThread[]>(seedThreads);
+  /* The ai-search-page's short generated titles, so the popover's recent chats
+     and the page's History read the same. */
+  const [threads, setThreads] = useState<ChatThread[]>(() => seedThreads().map(withTitle));
   const [activeId, setActiveId] = useState<number | null>(null);
+  const [shared, setShared] = useState<SharedChat | null>(null);
 
   const enterAi = useCallback((req: Omit<AiModeRequest, 'nonce'>) => {
     setSearchOpen(false);
@@ -132,6 +138,7 @@ export default function AiModePrototype() {
         onAskAbout={(item: FoundItem) => enterAi({ scope: buildCorpusScope(item) })}
         anchor={anchor}
         fieldInHeader
+        aiInField
         aiHistory={aiHistory}
       />
     ),
@@ -152,7 +159,10 @@ export default function AiModePrototype() {
         onSearchOpenChange={setSearchOpen}
         renderSearchModal={renderSearchModal}
         searchField={searchField}
-        onAiSearchClick={() => enterAi({})}
+        /* The badge sits in the field, so it asks what the field holds
+           (2026-10-15 review: it opened an empty chat and the words had to be
+           typed again). Empty field → the new-chat page. */
+        onAiSearchClick={() => enterAi(term.trim() ? { question: term.trim() } : {})}
       />
 
       {/* Review band: which frame the mode wears. Not part of the proposal. */}
@@ -185,18 +195,42 @@ export default function AiModePrototype() {
         )}
       </div>
 
-      <AiModeSurface
-        frame={frame}
-        open={aiMode}
-        onClose={() => setAiMode(false)}
-        threads={threads}
-        onThreadsChange={setThreads}
-        activeId={activeId}
-        onActiveIdChange={setActiveId}
-        request={request}
-        term={term}
-        onBackToSearch={backToSearch}
-      />
+      {/* The mode's page is the ai-search-page (/husky refactored), entered
+          from the popover and left back into it. It stays mounted while you
+          are back on search, so drafts and the rail's state are there when
+          you return. The modal alternative keeps ai-mode's own surface. */}
+      {frame === 'page' ? (
+        <div hidden={!aiMode}>
+          <AiSearchPage
+            signedIn
+            threads={threads}
+            onThreadsChange={setThreads}
+            activeId={activeId}
+            onActiveIdChange={setActiveId}
+            shared={shared}
+            onSharedChange={setShared}
+            onSignIn={() => {}}
+            onSignUp={() => {}}
+            request={request}
+            term={term}
+            onBackToSearch={backToSearch}
+            open={aiMode}
+          />
+        </div>
+      ) : (
+        <AiModeSurface
+          frame={frame}
+          open={aiMode}
+          onClose={() => setAiMode(false)}
+          threads={threads}
+          onThreadsChange={setThreads}
+          activeId={activeId}
+          onActiveIdChange={setActiveId}
+          request={request}
+          term={term}
+          onBackToSearch={backToSearch}
+        />
+      )}
 
       {!onAiPage && (
         <main className={hs.page}>
@@ -208,13 +242,14 @@ export default function AiModePrototype() {
           </p>
           <ol className={hs.steps}>
             <li>
-              <strong>Click the header field.</strong> At rest the popover offers <em>Ask AI Search a question</em>,
-              your recent searches and, under them, <em>Recent AI Search chats</em> with <em>All chats</em> — the
-              signpost to where chats live.
+              <strong>Click the header field.</strong> At rest the popover lists your recent searches and, under
+              them, <em>Recent AI Search chats</em> with <em>All chats</em> — the signpost to where chats live. The
+              field fills the free width in the nav row.
             </li>
             <li>
-              <strong>Type</strong> <em>filecoin</em> and press <em>Chat with AI Search about “filecoin”</em>. AI Search
-              opens as a page: the answer in the middle, <em>History</em> on the left grouped by date, the new chat at
+              <strong>Type</strong> <em>filecoin</em> and press the <em>AI</em> badge in the field: “filecoin” is the
+              first question (on a phone, where the header is a glyph, the popover keeps its <em>Chat with AI
+              Search about “filecoin”</em> row). AI Search opens as a page: the answer in the middle, <em>History</em> on the left grouped by date, the new chat at
               the top of Today.
             </li>
             <li>

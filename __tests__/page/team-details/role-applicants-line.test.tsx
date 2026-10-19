@@ -8,6 +8,7 @@ const count = (over: Partial<ApplicantCount> = {}): ApplicantCount => ({
   roleUid: 'role-1',
   applicantCount: 2,
   interestCount: 1,
+  suggestedCount: 0,
   newCount: 2,
   newestAvatars: ['https://example.com/a.jpg', 'https://example.com/b.jpg'],
   ...over,
@@ -72,10 +73,60 @@ describe('RoleApplicantsLine', () => {
     expect(screen.queryByText(/new/)).not.toBeInTheDocument();
   });
 
+  /* The line is the lead's way in to the Suggested tab too, so a role with only
+     suggestions still gets one. */
+  it('draws the line for a role that only has suggestions', () => {
+    const { container } = renderLine(
+      count({ applicantCount: 0, interestCount: 0, suggestedCount: 3, newCount: 0, newestAvatars: [] }),
+    );
+
+    expect(container.textContent).toContain('3 suggested');
+    expect(container.textContent).not.toContain('applicant');
+    expect(container.textContent).not.toContain('·');
+    /* LAB-2853: straight to the Suggested tab, the list it names. */
+    expect(screen.getByRole('link')).toHaveAttribute('href', '/teams/team-1/applicants?role=role-1&tab=suggested');
+  });
+
+  /* The "● N new" mark belongs to the answers, so it sits before the
+     suggested link (LAB-2853); with nothing new the line reads as one run. */
+  it('names suggestions after the people who answered', () => {
+    const { container } = renderLine(count({ suggestedCount: 3, newCount: 0 }));
+
+    expect(container.textContent).toContain('2 applicants · 1 interested · 3 suggested');
+  });
+
+  /* LAB-2853: "N suggested" is its own link, so each press opens the list it names. */
+  it('links "N suggested" to the Suggested tab, apart from the answers', () => {
+    renderLine(count({ suggestedCount: 3, newCount: 2 }));
+
+    const links = screen.getAllByRole('link');
+    expect(links).toHaveLength(2);
+    expect(links[0]).toHaveAttribute('href', '/teams/team-1/applicants?role=role-1');
+    expect(links[0]).toHaveTextContent(/2 applicants · 1 interested/);
+    expect(links[0]).toHaveTextContent(/2 new/);
+    expect(links[0]).not.toHaveTextContent(/suggested/);
+    expect(links[1]).toHaveAttribute('href', '/teams/team-1/applicants?role=role-1&tab=suggested');
+    expect(links[1]).toHaveTextContent(/^3 suggested$/);
+  });
+
+  it('encodes the role uid in the suggested link', () => {
+    render(
+      <RoleApplicantsLine
+        teamId="team-1"
+        roleUid="role/1"
+        count={count({ applicantCount: 0, interestCount: 0, suggestedCount: 1, newCount: 0, newestAvatars: [] })}
+      />,
+    );
+
+    expect(screen.getByRole('link')).toHaveAttribute('href', '/teams/team-1/applicants?role=role%2F1&tab=suggested');
+  });
+
   /* A role posted yesterday with no applicants is normal. A zero under every
      row would turn the section into a scoreboard of the team's own postings. */
   it('renders nothing at all for a role nobody has answered', () => {
-    const { container } = renderLine(count({ applicantCount: 0, interestCount: 0, newCount: 0, newestAvatars: [] }));
+    const { container } = renderLine(
+      count({ applicantCount: 0, interestCount: 0, suggestedCount: 0, newCount: 0, newestAvatars: [] }),
+    );
 
     expect(container).toBeEmptyDOMElement();
   });

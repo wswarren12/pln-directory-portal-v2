@@ -29,6 +29,19 @@
   }
 }
 
+/*
+  LabOS-wide mode (LAB-2879). A page with its own control in this corner marks
+  it with `data-floating-corner-control` (the forum's scroll-to-top, 24px from
+  the bottom), and from tablet-landscape up, where both sit 24px from the
+  bottom, the button moves one step up so it covers neither (LAB-2274). Below
+  that the button already sits at 72px, above the bottom nav and that control.
+*/
+:global(body:has([data-floating-corner-control])) .wrapGlobal {
+  @include media.tablet-landscape {
+    bottom: 72px;
+  }
+}
+
 /* It arrives rather than appearing: on the detail page the surface below is an
    embedded app, so a control that is simply *there* on the first frame reads as
    part of that app. */
@@ -115,6 +128,10 @@
   font-weight: 600;
   letter-spacing: 0;
   line-height: 14px;
+
+  @include media.no-fine-pointer {
+    display: none;
+  }
 }
 
 @mixin expanded-label {
@@ -184,4 +201,16 @@
   font-size: 10px;
   font-weight: 600;
   line-height: 14px;
+}
+
+/* Out of the picture while the feedback form takes a screenshot (it hides itself too). */
+.wrapHidden {
+  visibility: hidden;
+  pointer-events: none;
+}
+
+/* The button steps aside while its feedback drawer is open, at every width; ✕ and Esc bring it back. */
+.fabHidden {
+  visibility: hidden;
+  pointer-events: none;
 }

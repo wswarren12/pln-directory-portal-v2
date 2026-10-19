@@ -140,12 +140,12 @@ function interpolatedBuybackY(rows: ChartRow[], index: number): number | null {
 // bar unless that collides with the NAV/PLAA pill or buyback chip at the
 // same index — the label moves to clear it, since it's the only one of
 // the three not anchored to a real plotted value.
-const renderTotalLabel = (rows: NavPoint[], offset: number = 10) => (props: any) => {
+const renderTotalLabel = (rows: NavPoint[]) => (props: any) => {
   const { x, y, width, value, index } = props;
   if (!value) return null;
   const row = rows[index] as ChartRow | undefined;
   const highlight = row && row.plvh > 0;
-  const defaultBaseline = y - offset;
+  const defaultBaseline = y - 10;
 
   // [top, bottom] of each price-series band this label might overlap.
   const bands: Array<[number, number]> = [];
@@ -375,7 +375,6 @@ function NavChart({
           />
           <YAxis yAxisId="nav" hide domain={[0, (max: number) => max * 1.15]} />
           <YAxis yAxisId="perPlaa" hide domain={[0, PER_PLAA_DOMAIN_MAX]} />
-          {/* ponytail: fixed 32px clearance; recheck label spacing as live history changes. */}
           {showIssuance && (
             <YAxis
               yAxisId="issuance"
@@ -414,7 +413,6 @@ function NavChart({
           <Bar yAxisId="nav" dataKey="treasuries" stackId="nav" fill={SERIES_COLORS.treasuries} barSize={barSize} />
           <Bar yAxisId="nav" dataKey="digital" stackId="nav" fill={SERIES_COLORS.digital} barSize={barSize} />
           <Bar yAxisId="nav" dataKey="plvh" stackId="nav" fill={SERIES_COLORS.plvh} barSize={barSize} radius={[4, 4, 0, 0]}>
-            {/* Totals sit 10px above bars; the renderer still clears any price-pill collisions. */}
             <LabelList dataKey="nav" content={renderTotalLabel(chartData)} />
           </Bar>
           <Line
@@ -987,8 +985,7 @@ export default function TrustHoldings({ data, buybacks = [] }: { data: TrustHold
         }
 
         /* Keep monthly bars, price pills, and the circulation axis legible
-           on narrow screens by scrolling the graph instead of shrinking it.
-           Dense series keep the same readable minimum. */
+           on narrow screens by scrolling the graph instead of shrinking it. */
         @media (max-width: 900px) {
           .th-chart--dense {
             overflow-x: auto;

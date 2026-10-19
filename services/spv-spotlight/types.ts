@@ -54,6 +54,18 @@ export type SpvTeam = {
   founders: SpvFounder[];
 };
 
+export type SpvDetails = {
+  fundName: string | null;
+  investment: string | null;
+  targetSpvSize: string | null;
+  minimumInvestment: string | null;
+  managementFee: string | null;
+  carriedInterest: string | null;
+  expenseReserve: string | null;
+  investorEligibility: string | null;
+  liquidity: string | null;
+};
+
 export type SpvSpotlight = {
   uid: string;
   slug: string;
@@ -62,8 +74,16 @@ export type SpvSpotlight = {
   /** Admin-configured hero copy, as HTML. */
   description: string;
   supportEmail: string;
-  /** Only sent when the viewer is APPROVED and the spotlight is OPEN; null otherwise. */
+  /** When the SPV stops taking commitments (ISO datetime). Admin-set and optional: no date, no "Closes" line. */
+  closesAt?: string | null;
+  /** Admin-set SPV terms. Each value is display text. Null when unset. */
+  spvDetails: SpvDetails;
+  /** Only sent when the viewer is APPROVED and the spotlight is OPEN. */
   docSendUrl: string | null;
+  /** True when a click also emails the SPV team before the button only opens the data room. */
+  emailOnDataRoomRequest: boolean;
+  /** True when this viewer already received the data room email. */
+  dataRoomEmailSent: boolean;
   team: SpvTeam;
   /** Admin-configured images from the team's website, for the card's carousel. */
   media: SpvMedia[];

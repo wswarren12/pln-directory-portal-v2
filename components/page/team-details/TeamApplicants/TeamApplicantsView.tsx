@@ -1,38 +1,104 @@
 'use client';
 
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import clsx from 'clsx';
+import { usePathname, useRouter, useSearchParams } from 'next/navigation';
 import Select, { type StylesConfig } from 'react-select';
 
 import { useJobsAnalytics } from '@/analytics/jobs.analytics';
+import { toast } from '@/components/core/ToastContainer';
 import { BackButton } from '@/components/ui/BackButton';
 import { SearchInput } from '@/components/common/filters/SearchInput';
 import { Tabs } from '@/components/ui/tabs/Tabs';
 import { DetailsSectionGreyContentContainer, NoDataBlock } from '@/components/common/profile/DetailsSection';
 import { filterSelectStyles } from '@/components/common/filters/FilterSelect';
+import btn from '@/components/common/Button/Button.module.scss';
+import { AiSearchIcon } from '@/components/icons/AiSearchIcon';
 import { ArrowUpRightIcon } from '@/components/icons/ArrowUpRightIcon';
 import { CaretLeftIcon } from '@/components/icons/CaretLeftIcon';
 import type { Option } from '@/components/form/FormSelect/types';
 import { useIsBelowTabletLandscape } from '@/hooks/useIsBelowTabletLandscape';
+import { SUGGESTED_LIMIT, type SuggestedCandidate } from '@/schema/suggested-candidates';
 import type { TeamApplicant } from '@/schema/team-applicants';
 import { SHOW_TEAM_APPLICANTS } from '@/services/jobs/constants';
 import {
   useApplicantCounts,
+  useContactSuggestedCandidate,
   useMarkApplicantSeen,
   useRoleApplicants,
+  useSaveMatchCriteria,
+  useSuggestedCandidates,
   useToggleApplicantReviewed,
 } from '@/services/jobs/hooks/useTeamApplicants';
+import { jobDetailPath } from '@/services/jobs/job-detail-link';
+import { isAlreadyContactedError, TeamApplicantsError } from '@/services/jobs/team-applicants.service';
 import type { IJobRole } from '@/types/jobs.types';
 import { formatRelativeDays, getJobDate, seniorityDisplayLabel } from '@/utils/jobs.utils';
 
-import { ApplicantPane } from './components/ApplicantPane';
+import { ApplicantPane, MemberProfilePane } from './components/ApplicantPane';
 import { ApplicantRow } from './components/ApplicantRow';
+import { ContactSuggestedModal } from './components/ContactSuggestedModal';
+import { EditCriteriaModal } from './components/EditCriteriaModal';
+import { SuggestedPaneBar } from './components/SuggestedPaneBar';
+import { SuggestedRow } from './components/SuggestedRow';
+import { SuggestedWhy } from './components/SuggestedWhy';
+import { useContactSender } from './components/useContactSender';
+import { roleDescriptionLead } from './roleDescriptionLead';
 import { ScrollPageToTop } from './ScrollPageToTop';
 import { ApplicantsPaneBar } from './components/ApplicantsPaneBar';
 import s from './TeamApplicantsView.module.scss';
 
 export const APPLIED_TAB = 'Applied';
 export const INTERESTED_TAB = 'Interested';
+/**
+ * Members the product proposes for the role (LAB-2771) — the third tab and the
+ * weakest signal: applied sent something, interested raised a hand, suggested
+ * did nothing. Never the derived default; a lead opens it on purpose.
+ */
+export const SUGGESTED_TAB = 'Suggested';
+
+const TAB_EVENT: Record<string, 'applied' | 'interested' | 'suggested'> = {
+  [APPLIED_TAB]: 'applied',
+  [INTERESTED_TAB]: 'interested',
+  [SUGGESTED_TAB]: 'suggested',
+};
+
+/** `?tab=` value that opens the Suggested tab (LAB-2853). */
+export const SUGGESTED_TAB_PARAM = 'suggested';
+/** `?edit=` value that also opens Edit criteria once, on arrival (LAB-2853). */
+export const EDIT_CRITERIA_PARAM = 'criteria';
+
+/**
+ * `utm_source` values the suggested-candidates emails put on their links to
+ * this page (LAB-2853). A Suggested tab view that arrives with one of these
+ * is counted as coming from email.
+ */
+export const SUGGESTED_EMAIL_UTM_SOURCES = ['job_suggested_candidates_email', 'job_suggested_candidate_intro_email'];
+
+/**
+ * Drop `?edit=` from the address bar without a navigation, once it has been
+ * acted on, so a reload or a shared copy of the URL does not open the modal
+ * again. `replaceState` rather than `router.replace`, so the server page does
+ * not render again for a param it never reads.
+ *
+ * The state is `null`, never `window.history.state` (LAB-2893). Next patches
+ * `replaceState` and only takes the new URL into its router when the state is
+ * not its own: handed back Next's `__NA` state, it left the router holding the
+ * old URL and wrote `edit=criteria` back on its next history sync, so a reload
+ * reopened the modal.
+ */
+function stripEditParam() {
+  if (typeof window === 'undefined') return;
+  try {
+    const url = new URL(window.location.href);
+    if (!url.searchParams.has('edit')) return;
+    url.searchParams.delete('edit');
+    const search = url.searchParams.toString();
+    window.history.replaceState(null, '', `${url.pathname}${search ? `?${search}` : ''}${url.hash}`);
+  } catch {
+    // A URL we cannot rewrite is not worth failing the page over.
+  }
+}
 
 interface Props {
   teamId: string;
@@ -43,6 +109,16 @@ interface Props {
   initialRoleUid: string | null;
   /** `?candidate=` — a member uid, from the application email's link to the person. */
   initialCandidateUid: string | null;
+  /** `?suggested=` — a member uid, from a shared link to a suggested match. */
+  initialSuggestedMemberUid?: string | null;
+  /** `?tab=` — `suggested` opens the Suggested tab (LAB-2853), as the founder email's links do. */
+  initialTab?: string | null;
+  /**
+   * `?edit=` — `criteria` also opens Edit criteria once, when the role has
+   * criteria to edit (LAB-2853). It implies the Suggested tab, where the
+   * modal lives.
+   */
+  initialEdit?: string | null;
   /**
    * The signed-in lead, handed down rather than read from the user store.
    *
@@ -58,6 +134,10 @@ interface Props {
 }
 
 type RoleOption = Option & { newCount: number };
+
+/** The server's own words when it sent some, else the page's. */
+const failureMessage = (error: unknown, fallback: string) =>
+  error instanceof TeamApplicantsError && error.message ? error.message : fallback;
 
 /**
  * The team's applicants: the list on the left, the selected person beside it.
@@ -75,6 +155,9 @@ export function TeamApplicantsView({
   roles,
   initialRoleUid,
   initialCandidateUid,
+  initialSuggestedMemberUid = null,
+  initialTab = null,
+  initialEdit = null,
   viewerUid,
   isLoggedIn,
 }: Props) {
@@ -96,13 +179,67 @@ export function TeamApplicantsView({
    * survives the list arriving late, which an effect-and-setState would have to
    * chase with a flag.
    */
-  const [pickedTab, setPickedTab] = useState<string | null>(null);
+  const [pickedTab, setPickedTab] = useState<string | null>(() =>
+    initialSuggestedMemberUid || initialTab === SUGGESTED_TAB_PARAM || initialEdit === EDIT_CRITERIA_PARAM
+      ? SUGGESTED_TAB
+      : null,
+  );
+  /* `?edit=criteria` waiting for the role's criteria to load (LAB-2853). */
+  const [pendingEditCriteria, setPendingEditCriteria] = useState(initialEdit === EDIT_CRITERIA_PARAM);
   const [query, setQuery] = useState('');
   const [selectedUid, setSelectedUid] = useState<string | null>(null);
   const [paneOpen, setPaneOpen] = useState(false);
   const [pendingCandidateUid, setPendingCandidateUid] = useState(initialCandidateUid);
+  const [pendingSuggestedMemberUid, setPendingSuggestedMemberUid] = useState(initialSuggestedMemberUid);
+
+  const pathname = usePathname();
+  const router = useRouter();
+  const searchParams = useSearchParams();
+
+  /* Where the lead came from, read once on arrival (LAB-2853). The page's own
+     URL writes keep the utm params, so a read on a later render could not
+     tell an email arrival from a lead who has been clicking around since. */
+  const [arrival] = useState(() => {
+    const utmSource = searchParams.get('utm_source');
+    return {
+      source: utmSource && SUGGESTED_EMAIL_UTM_SOURCES.includes(utmSource) ? ('email' as const) : ('app' as const),
+      utm_content: searchParams.get('utm_content'),
+    };
+  });
+
+  const replaceApplicantsSearch = useCallback(
+    (patch: { roleUid?: string; suggestedUid?: string | null; candidateUid?: string | null; tab?: null }) => {
+      const params = new URLSearchParams(searchParams.toString());
+      const role = patch.roleUid ?? roleUid;
+      if (role) params.set('role', role);
+      else params.delete('role');
+      /* One-shot: acted on at arrival, never carried into a later URL. */
+      params.delete('edit');
+      if (patch.tab === null) params.delete('tab');
+
+      if (patch.suggestedUid !== undefined) {
+        if (patch.suggestedUid) params.set('suggested', patch.suggestedUid);
+        else params.delete('suggested');
+      }
+      if (patch.candidateUid !== undefined) {
+        if (patch.candidateUid) params.set('candidate', patch.candidateUid);
+        else params.delete('candidate');
+      }
+      if (patch.suggestedUid) params.delete('candidate');
+
+      const qs = params.toString();
+      router.replace(qs ? `${pathname}?${qs}` : pathname, { scroll: false });
+    },
+    [pathname, router, roleUid, searchParams],
+  );
 
   const role = roles.find((r) => r.uid === roleUid) ?? roles[0] ?? null;
+
+  /* LAB-2853: the posting's first paragraph as plain text, clamped to three
+     lines in CSS, under the role's title on every tab. It comes from the role
+     the page already loaded, so there is no request, and a role whose posting
+     has no body shows no paragraph. */
+  const roleLead = useMemo(() => roleDescriptionLead(role?.descriptionHtml), [role]);
 
   const counts = useApplicantCounts({
     teamUid: teamId,
@@ -116,6 +253,33 @@ export function TeamApplicantsView({
     viewerUid,
     enabled: SHOW_TEAM_APPLICANTS,
   });
+
+  const suggestions = useSuggestedCandidates({
+    roleUid: role?.uid,
+    viewerUid,
+    enabled: SHOW_TEAM_APPLICANTS,
+  });
+
+  /* The people; the role's criteria ride in the same answer (LAB-2847). */
+  const suggestedList = suggestions.data?.suggestions;
+  const roleCriteria = suggestions.data?.criteria ?? null;
+  /* Nothing to switch on an older backend (null) or a role whose posting has
+     no extracted criteria ([]) — the PUT would only answer 409. */
+  const canEditCriteria = !!roleCriteria?.length;
+  const [criteriaOpen, setCriteriaOpen] = useState(false);
+  const criteriaPrompt = suggestions.data?.criteriaPrompt ?? null;
+  const saveCriteria = useSaveMatchCriteria({ roleUid: role?.uid, viewerUid });
+
+  /* Contact (LAB-2847): the member the modal is open for, and every draft the
+     lead has started while the page is open, keyed `roleUid:memberUid`, so a
+     close or a failed send never costs the text. */
+  const [contactMemberUid, setContactMemberUid] = useState<string | null>(null);
+  const [contactDrafts, setContactDrafts] = useState<Record<string, string>>({});
+  const contactSuggested = useContactSuggestedCandidate({ roleUid: role?.uid, viewerUid });
+  const contactTarget = contactMemberUid
+    ? (suggestedList?.find((row) => row.memberUid === contactMemberUid) ?? null)
+    : null;
+  const draftKey = (memberUid: string) => `${role?.uid ?? ''}:${memberUid}`;
 
   const markSeen = useMarkApplicantSeen({ teamUid: teamId, roleUid: role?.uid, viewerUid });
   const toggleReviewed = useToggleApplicantReviewed({ teamUid: teamId, roleUid: role?.uid, viewerUid });
@@ -166,16 +330,35 @@ export function TeamApplicantsView({
     [],
   );
 
-  /* Applied unless it is empty and Interested is not — and only until someone
-     chooses, after which their choice stands even when it empties out under a
-     search. */
-  const tab =
-    pickedTab ?? (!lists.data?.applications.length && lists.data?.interests.length ? INTERESTED_TAB : APPLIED_TAB);
+  /* Applied unless it is empty and Interested is not, then Suggested when that
+     is all there is — and only until someone chooses, after which their choice
+     stands even when it empties out under a search. Suggested waits for the
+     lists: with them still loading, "no answers" is not yet known. */
+  const derivedTab = lists.data?.applications.length
+    ? APPLIED_TAB
+    : lists.data?.interests.length
+      ? INTERESTED_TAB
+      : lists.data && suggestedList?.length
+        ? SUGGESTED_TAB
+        : APPLIED_TAB;
+  const tab = pickedTab ?? derivedTab;
+
+  const isSuggestedTab = tab === SUGGESTED_TAB;
+
+  /* The lead as the Contact template introduces them (LAB-2853). Read only on
+     the Suggested tab, the one place Contact is offered. */
+  const sender = useContactSender({ viewerUid, teamId, isLoggedIn, enabled: isSuggestedTab });
 
   const rows: TeamApplicant[] = useMemo(() => {
+    if (tab === SUGGESTED_TAB) return [];
     const source = tab === INTERESTED_TAB ? lists.data?.interests : lists.data?.applications;
     return source ?? [];
   }, [lists.data, tab]);
+
+  const suggestedRows: SuggestedCandidate[] = useMemo(
+    () => (tab === SUGGESTED_TAB ? (suggestedList ?? []) : []),
+    [suggestedList, tab],
+  );
 
   const term = query.trim().toLowerCase();
   const shown = term
@@ -183,6 +366,9 @@ export function TeamApplicantsView({
         [row.name, row.headline, row.currentCompany].some((field) => field?.toLowerCase().includes(term)),
       )
     : rows;
+  /* Suggested has no search (LAB-2904): five names need no filtering, and a
+     term typed on Applied or Interested must not narrow it. */
+  const shownSuggested = suggestedRows;
 
   const switchRole = (next: string) => {
     if (next === roleUid) return;
@@ -194,6 +380,11 @@ export function TeamApplicantsView({
     setSelectedUid(null);
     setQuery('');
     setPaneOpen(false);
+    setPendingSuggestedMemberUid(null);
+    setCriteriaOpen(false);
+    setPendingEditCriteria(false);
+    setContactMemberUid(null);
+    replaceApplicantsSearch({ roleUid: next, suggestedUid: null, candidateUid: null, tab: null });
   };
 
   const switchTab = (next: string) => {
@@ -202,12 +393,66 @@ export function TeamApplicantsView({
     setSelectedUid(null);
     setQuery('');
     setPaneOpen(false);
+    if (next !== SUGGESTED_TAB) {
+      replaceApplicantsSearch({ suggestedUid: null, tab: null });
+    }
     analytics.onJobHiringTabChanged({
       team_id: teamId,
       job_id: role?.uid ?? null,
-      tab: next === INTERESTED_TAB ? 'interested' : 'applied',
+      tab: TAB_EVENT[next] ?? 'applied',
     });
   };
+
+  /* A suggestion has no row of its own on the server, so its member uid is its
+     id here — unique within a role's list, which is all a selection needs. */
+  const selectSuggested = (row: SuggestedCandidate) => {
+    setSelectedUid(row.memberUid);
+    replaceApplicantsSearch({
+      roleUid: role?.uid ?? roleUid,
+      suggestedUid: row.memberUid,
+      candidateUid: null,
+    });
+    analytics.onJobSuggestedCandidateOpened({
+      team_id: teamId,
+      job_id: role?.uid ?? null,
+      rank: row.rank,
+      label: row.label,
+    });
+    if (isNarrow) setPaneOpen(true);
+  };
+
+  /* Once per role, when the tab is open and its answer is in: the count is the
+     number the lead actually saw. LAB-2853: `source` says whether the lead came
+     from one of the suggested-candidates emails. Only the first view counts as
+     the email's, because the email links one role and a lead who then switches
+     roles is browsing the page. */
+  const suggestedViewedFor = useRef<string | null>(null);
+  const suggestedViewCount = useRef(0);
+  useEffect(() => {
+    if (!isSuggestedTab || !role || !suggestedList) return;
+    if (suggestedViewedFor.current === role.uid) return;
+    suggestedViewedFor.current = role.uid;
+    const first = suggestedViewCount.current === 0;
+    suggestedViewCount.current += 1;
+    analytics.onJobSuggestedCandidatesViewed({
+      team_id: teamId,
+      job_id: role.uid,
+      count: suggestedList.length,
+      source: first ? arrival.source : 'app',
+      utm_content: first ? arrival.utm_content : null,
+    });
+  }, [analytics, arrival, isSuggestedTab, role, suggestedList, teamId]);
+
+  /* `?edit=criteria` (LAB-2853): open Edit criteria once the role's criteria
+     are in, and only when there is something to edit. It is consumed either
+     way, and the param leaves the URL so a reload does not open it again. */
+  useEffect(() => {
+    if (!pendingEditCriteria) return;
+    if (!suggestions.data && !suggestions.isError) return;
+    setPendingEditCriteria(false);
+    stripEditParam();
+    if (canEditCriteria) setCriteriaOpen(true);
+  }, [canEditCriteria, pendingEditCriteria, suggestions.data, suggestions.isError]);
 
   const select = (row: TeamApplicant) => {
     setSelectedUid(row.uid);
@@ -265,13 +510,91 @@ export function TeamApplicantsView({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isNarrow, selectedUid, rows]);
 
+  /* A shared `?suggested=` link: open that person once the list is in. */
+  useEffect(() => {
+    if (!pendingSuggestedMemberUid || !suggestedList) return;
+    const match = suggestedList.find((row) => row.memberUid === pendingSuggestedMemberUid);
+    setPendingSuggestedMemberUid(null);
+    if (match) {
+      setSelectedUid(match.memberUid);
+      if (isNarrow) setPaneOpen(true);
+    } else if (!isNarrow && suggestedRows.length) {
+      setSelectedUid(suggestedRows[0].memberUid);
+    }
+  }, [isNarrow, pendingSuggestedMemberUid, suggestedList, suggestedRows]);
+
+  /* The Suggested tab's version of the preselect above: two-column only, and
+     with no unread state to clear. It sets the selection without the "opened"
+     event — the lead did not press anyone, and counting the page's own choice
+     would inflate rank 1 in the opened-to-contacted funnel. */
+  useEffect(() => {
+    if (pendingSuggestedMemberUid || selectedUid || isNarrow || !suggestedRows.length) return;
+    setSelectedUid(suggestedRows[0].memberUid);
+  }, [isNarrow, pendingSuggestedMemberUid, selectedUid, suggestedRows]);
+
   const selected = shown.find((row) => row.uid === selectedUid) ?? null;
   const position = selected ? shown.findIndex((row) => row.uid === selected.uid) : -1;
 
+  const selectedSuggested = shownSuggested.find((row) => row.memberUid === selectedUid) ?? null;
+
+  /* Applied and Interested only: the Suggested bar has no stepper (LAB-2837 feedback). */
   const step = (delta: number) => {
     const next = shown[position + delta];
     if (next) select(next);
   };
+
+  /* Not optimistic: the modal stays open on a pending Save and closes on the
+     server's answer, and a refusal leaves it open on the lead's draft. */
+  const onSaveCriteria = (disabled: string[], prompt: string | null) => {
+    saveCriteria.mutate(
+      { disabled, prompt },
+      {
+        onSuccess: ({ criteria }) => {
+          setCriteriaOpen(false);
+          analytics.onJobSuggestedCriteriaEdited({
+            team_id: teamId,
+            job_id: role?.uid ?? null,
+            enabled_count: criteria.filter((c) => c.enabled).length,
+            disabled_count: criteria.filter((c) => !c.enabled).length,
+          });
+        },
+        onError: (error) => {
+          toast.error(failureMessage(error, 'Could not save the criteria. Please try again.'));
+        },
+      },
+    );
+  };
+
+  /* The send is not optimistic either. Success patches `contactedAt` from the
+     server; a 409 means someone on the team already wrote to them, so it is
+     handled as done — closed, no toast, no event — and the hook re-reads. */
+  const onSendContact = (target: SuggestedCandidate, message: string) => {
+    contactSuggested.mutate(
+      { memberUid: target.memberUid, message },
+      {
+        onSuccess: () => {
+          setContactMemberUid(null);
+          setContactDrafts(({ [draftKey(target.memberUid)]: _sent, ...rest }) => rest);
+          analytics.onJobSuggestedCandidateContacted({
+            team_id: teamId,
+            job_id: role?.uid ?? null,
+            rank: target.rank,
+            label: target.label,
+            interested: target.interested === true,
+          });
+        },
+        onError: (error) => {
+          if (isAlreadyContactedError(error)) {
+            setContactMemberUid(null);
+            return;
+          }
+          toast.error(failureMessage(error, 'Could not send your message. Please try again.'));
+        },
+      },
+    );
+  };
+
+  const hasSelection = isSuggestedTab ? !!selectedSuggested : !!selected;
 
   const showList = !isNarrow || !paneOpen;
   const showPane = !isNarrow || paneOpen;
@@ -299,7 +622,7 @@ export function TeamApplicantsView({
       {isNarrow && paneOpen ? (
         <button type="button" className={s.paneBack} onClick={() => setPaneOpen(false)}>
           <CaretLeftIcon width={16} height={16} />
-          All applicants
+          All candidates
         </button>
       ) : (
         <BackButton to={`/teams/${teamId}`} forceTo className={s.back} />
@@ -344,7 +667,16 @@ export function TeamApplicantsView({
           <div className={s.listCol}>
             {role && (
               <div className={s.listHead}>
+                {/* LAB-2853: the role heads the list, with its title and the
+                    posting's first paragraph, so a lead who arrives from an
+                    email knows which role this is before judging anyone. */}
+                <h2 className={s.roleTitle}>{role.roleTitle}</h2>
                 <p className={s.roleFacts}>{metaParts.join(' · ')}</p>
+                {roleLead && (
+                  <p className={s.roleLead} data-testid="role-description-lead">
+                    {roleLead}
+                  </p>
+                )}
                 {role.applyUrl && (
                   <a className={s.postingLink} href={role.applyUrl} target="_blank" rel="noopener noreferrer">
                     View posting
@@ -362,15 +694,57 @@ export function TeamApplicantsView({
                 tabs={[
                   { name: APPLIED_TAB, count: lists.data?.applications.length },
                   { name: INTERESTED_TAB, count: lists.data?.interests.length },
+                  { name: SUGGESTED_TAB, count: suggestedList?.length },
                 ]}
               />
             </div>
 
-            <div className={s.searchWrap}>
-              <SearchInput value={query} onChange={setQuery} placeholder="Search by name or role" />
-            </div>
+            {/* What this list is, in the one sentence nothing else here can say:
+                nobody on it did anything, and the people the team already knows
+                are left out on purpose. */}
+            {isSuggestedTab && (
+              <p className={s.suggestedNote} data-testid="suggested-note">
+                The top {SUGGESTED_LIMIT} members matched to this role on their profile. They haven’t applied. People
+                who worked at {teamName || 'this team'} are not suggested.
+              </p>
+            )}
 
-            {shown.length > 0 ? (
+            {/* Suggested holds the top five, so it has no search: Edit AI criteria
+                takes its place, under the note, on the list's left edge. It changes
+                the role, not the person in the pane (LAB-2837 feedback). Grey, not
+                brand: Contact is the page's one brand action (LAB-2904). */}
+            {isSuggestedTab ? (
+              canEditCriteria && (
+                <div className={s.criteriaRow}>
+                  <button
+                    type="button"
+                    className={clsx(btn.root, btn.small, btn.border, btn.neutral, s.criteriaBtn)}
+                    onClick={() => setCriteriaOpen(true)}
+                  >
+                    <AiSearchIcon size={16} />
+                    Edit AI criteria
+                  </button>
+                </div>
+              )
+            ) : (
+              <div className={s.searchWrap}>
+                <SearchInput value={query} onChange={setQuery} placeholder="Search by name or role" />
+              </div>
+            )}
+
+            {isSuggestedTab && shownSuggested.length > 0 ? (
+              <div className={s.list}>
+                {shownSuggested.map((row, index) => (
+                  <SuggestedRow
+                    key={row.memberUid}
+                    suggestion={row}
+                    last={index === shownSuggested.length - 1}
+                    selected={!isNarrow && row.memberUid === selectedUid}
+                    onSelect={() => selectSuggested(row)}
+                  />
+                ))}
+              </div>
+            ) : !isSuggestedTab && shown.length > 0 ? (
               <div className={s.list}>
                 {shown.map((row, index) => (
                   <ApplicantRow
@@ -384,15 +758,38 @@ export function TeamApplicantsView({
               </div>
             ) : (
               <DetailsSectionGreyContentContainer>
-                <NoDataBlock>{emptyCopy({ roles, role, tab, term, isLoading: lists.isPending })}</NoDataBlock>
+                <NoDataBlock>
+                  {emptyCopy({
+                    roles,
+                    role,
+                    tab,
+                    term,
+                    isLoading: isSuggestedTab ? suggestions.isPending : lists.isPending,
+                    isError: isSuggestedTab && suggestions.isError,
+                  })}
+                </NoDataBlock>
               </DetailsSectionGreyContentContainer>
             )}
           </div>
         )}
 
         {showPane && (
-          <div className={clsx(s.paneCol, !selected && s.paneEmpty)}>
-            {selected ? (
+          <div className={clsx(s.paneCol, !hasSelection && s.paneEmpty)}>
+            {isSuggestedTab && selectedSuggested ? (
+              <>
+                <SuggestedPaneBar
+                  suggestion={selectedSuggested}
+                  onContact={() => setContactMemberUid(selectedSuggested.memberUid)}
+                />
+                <MemberProfilePane
+                  key={selectedSuggested.memberUid}
+                  memberUid={selectedSuggested.memberUid}
+                  isLoggedIn={isLoggedIn}
+                  section={<SuggestedWhy suggestion={selectedSuggested} />}
+                  officeHours={false}
+                />
+              </>
+            ) : !isSuggestedTab && selected ? (
               <>
                 <ApplicantsPaneBar
                   applicant={selected}
@@ -436,6 +833,37 @@ export function TeamApplicantsView({
           </div>
         )}
       </div>
+
+      {isSuggestedTab && canEditCriteria && roleCriteria && (
+        <EditCriteriaModal
+          isOpen={criteriaOpen}
+          onClose={() => setCriteriaOpen(false)}
+          roleTitle={role?.roleTitle ?? ''}
+          criteria={roleCriteria}
+          prompt={criteriaPrompt}
+          isSaving={saveCriteria.isPending}
+          onSave={onSaveCriteria}
+        />
+      )}
+
+      {isSuggestedTab && contactTarget && (
+        <ContactSuggestedModal
+          isOpen={!contactTarget.contactedAt}
+          onClose={() => setContactMemberUid(null)}
+          personName={contactTarget.name}
+          roleTitle={role?.roleTitle ?? ''}
+          teamName={teamName}
+          postingHref={role ? jobDetailPath(role.uid) : null}
+          senderName={sender.name}
+          senderRole={sender.role}
+          draft={contactDrafts[draftKey(contactTarget.memberUid)]}
+          onDraftChange={(text) =>
+            setContactDrafts((drafts) => ({ ...drafts, [draftKey(contactTarget.memberUid)]: text }))
+          }
+          isSending={contactSuggested.isPending}
+          onSend={(message) => onSendContact(contactTarget, message)}
+        />
+      )}
     </div>
   );
 }
@@ -454,15 +882,19 @@ function emptyCopy({
   tab,
   term,
   isLoading,
+  isError = false,
 }: {
   roles: IJobRole[];
   role: IJobRole | null;
   tab: string;
   term: string;
   isLoading: boolean;
+  isError?: boolean;
 }) {
   if (!roles.length || !role) return 'This team has no open roles, so there is nobody to read yet.';
+  if (isError) return 'Suggested candidates could not be loaded. Try again later.';
   if (isLoading) return 'Loading…';
   if (term) return `Nobody here matches “${term}”.`;
+  if (tab === SUGGESTED_TAB) return 'No one to suggest for this role yet.';
   return tab === INTERESTED_TAB ? 'No one has said they’re interested yet.' : 'No one has applied to this role yet.';
 }

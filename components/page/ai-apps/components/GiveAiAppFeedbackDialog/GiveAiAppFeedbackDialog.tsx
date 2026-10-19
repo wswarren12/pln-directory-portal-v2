@@ -11,6 +11,7 @@ import {
   useRef,
   useState,
 } from 'react';
+import type { SelectInstance } from 'react-select';
 import { flushSync } from 'react-dom';
 import Link from 'next/link';
 import clsx from 'clsx';
@@ -35,6 +36,7 @@ import {
 } from '@/services/ai-app-feedback/constants';
 import { useAiAppsAnalytics } from '@/analytics/ai-apps.analytics';
 import {
+  isAppListChord,
   isScreenshotChord,
   isSendChord,
   isShortcutsKey,
@@ -93,7 +95,9 @@ import {
   type SavedDraft,
 } from './feedbackDrafts';
 
+import { FeedbackDrawerFrame } from './FeedbackDrawerFrame';
 import s from './GiveAiAppFeedbackDialog.module.scss';
+import dw from './FeedbackDrawer.module.scss';
 
 export { AI_APP_FEEDBACK_DRAFT_KEY } from './feedbackDrafts';
 
@@ -130,12 +134,12 @@ const SCREENSHOT_HINTS: Record<PersistentCaptureReason | 'open', string> = {
   unreadable: 'Your browser couldn’t read the screen — attach a screenshot instead.',
 };
 
-function hasFeedbackContent(html: string, attachmentCount = 0): boolean {
-  return !isBlankHtml(html) || /<img\b/i.test(html) || attachmentCount > 0;
+function hasFeedbackContent(html: string): boolean {
+  return !isBlankHtml(html) || /<img\b/i.test(html);
 }
 
-function visibleFeedbackLength(html: string): number {
-  return html.replace(/<[^>]*>/g, '').replace(/&nbsp;/g, ' ').length;
+function visibleFeedbackText(html: string): string {
+  return html.replace(/<[^>]*>/g, '').replace(/&nbsp;/g, ' ');
 }
 
 export const LABOS_AI_APPS_OPTION = {
@@ -229,8 +233,52 @@ interface Props {
   capture?: () => Promise<AppCapture>;
   /** The app frame, for Pick a part (the drag counts over it). */
   frameRef?: RefObject<HTMLIFrameElement | null>;
+  /**
+   * Pick a part drags over the visible window (the AI Apps list). The app page
+   * passes `frameRef` instead, and the drag stays inside the app frame.
+   */
+  pickViewport?: boolean;
+  /** Scrolls the app through its bridge, for a wheel turned over Pick a part's layer. */
+  scrollApp?: (x: number, y: number, dx: number, dy: number) => void;
   /** The app has no bridge (older starter kit), so it misses instant screenshots. */
   bridgeMissing?: boolean;
+  /**
+   * The app has a bridge that may still announce itself — its frame is slow
+   * to load (a phone) or was late to answer. An open without `capture` then
+   * waits for it, and takes the automatic screenshot when it arrives.
+   */
+  captureExpected?: boolean;
+  /**
+   * The panel hid itself for a capture (true) or came back (false). The host
+   * hides its own floating controls with it, so a screen share shows only the app.
+   */
+  onHiddenChange?: (hidden: boolean) => void;
+  /**
+   * `drawer` (LAB-2767, the floating button): a full-height drawer on the
+   * right (`FeedbackDrawerFrame`) instead of the popover over the button.
+   * Inside an app it is titled "Feedback · <app name>" and has no app picker.
+   */
+  variant?: 'popover' | 'drawer';
+  /** Drawer: the Feedback | Comments switcher, under the title. */
+  switchSlot?: ReactNode;
+  /**
+   * Drawer: shown in place of the form (the Comments tab). The form stays
+   * mounted under it, so a half-written note survives the switch.
+   */
+  altBody?: ReactNode;
+  /**
+   * Drawer, phone: it steps aside (kept mounted, list and form intact) while a
+   * comment is placed on the app — full screen, it would cover it (LAB-2796).
+   */
+  collapsed?: boolean;
+  /**
+   * LabOS-wide feedback (LAB-2879, every page outside AI Apps): the report
+   * always goes to "LabOS - AI Apps", so there is no app picker and the AI Apps
+   * list is not loaded — the member may have no AI Apps access.
+   */
+  labosOnly?: boolean;
+  /** The member hid the LabOS-wide floating button, after confirming. Set while that button shows. */
+  onHideButton?: () => void;
 }
 
 /**
@@ -239,7 +287,8 @@ interface Props {
  * runs against the latest state rather than a closure.
  */
 type AutoShot =
-  | { token: number; status: 'capturing' | 'attached' | 'failed' | 'skipped' | 'removed' }
+  | { token: number; status: 'waiting' | 'draft' | 'attached' | 'failed' | 'skipped' | 'removed' }
+  | { token: number; status: 'capturing'; late?: boolean }
   | { token: number; status: 'landed'; dataUrl: string };
 
 function loadImage(src: string): Promise<HTMLImageElement> {
@@ -303,9 +352,9 @@ function getAnchorOverlayStyle(anchor: HTMLElement | null, placement: Placement)
   } as CSSProperties;
 }
 
-function getDefaultApp(appUid?: string, appName?: string): Option | null {
+function getDefaultApp(appUid?: string, appName?: string): Option {
   if (!appUid || !appName) {
-    return null;
+    return LABOS_AI_APPS_OPTION;
   }
 
   return { label: appName, value: appUid };
@@ -324,12 +373,28 @@ export function GiveAiAppFeedbackDialog({
   getContext,
   headerTabs,
   capture,
+  scrollApp,
   frameRef,
+  pickViewport = false,
   bridgeMissing = false,
+  captureExpected = false,
+  onHiddenChange,
+  variant = 'popover',
+  switchSlot,
+  altBody,
+  collapsed = false,
+  labosOnly = false,
+  onHideButton,
 }: Props) {
+  const isDrawer = variant === 'drawer';
+  const showingAlt = isDrawer && Boolean(altBody);
+  /* The form is what is on screen: the Comments tab leaves it mounted but not in charge of the keys. */
+  const formActive = isOpen && !showingAlt;
+  /* Drawer: inside an app the app is the context, so it is named, not asked. */
+  const showAppPicker = !labosOnly && (!isDrawer || !appUid);
   const { currentUser } = useCurrentUserStore();
   const [overlayStyle, setOverlayStyle] = useState<CSSProperties>();
-  const { apps, isLoading: isAppsLoading } = useAiApps();
+  const { apps, isLoading: isAppsLoading } = useAiApps({ enabled: !labosOnly });
   const { mutate: submitAppFeedback, isPending: isAppFeedbackPending } = useSubmitAiAppFeedback();
   const { mutate: submitContactSupport, isPending: isContactSupportPending } = useContactSupport();
   const analytics = useAiAppsAnalytics();
@@ -345,6 +410,13 @@ export function GiveAiAppFeedbackDialog({
   /* The new screenshot area (stacked previews, Whole page / Pick a part) is the flag's; the
      bridge decides only whether captures skip the screen share. */
   const canCapture = Boolean(capture);
+  /* `waiting`: the bridge isn't ready yet; it is taken when it is. `draft`: a
+     kept draft brings its own pictures, so none is taken (said once, for the record). */
+  const autoAtOpen = (hasDraft: boolean, token: number): AutoShot | null => {
+    if (!canCapture && !captureExpected) return null;
+    if (hasDraft) return { token, status: 'draft' };
+    return { token, status: canCapture ? 'capturing' : 'waiting' };
+  };
 
   const getDefaults = useCallback(
     (): FormValues => ({
@@ -368,8 +440,11 @@ export function GiveAiAppFeedbackDialog({
   const priority = watch('priority')?.value as AiAppFeedbackPriority | undefined;
   const [noteView, setNoteView] = useState<NoteView>('rich');
   const note = noteView === 'rich' ? htmlToMarkdown(rich) : markdown;
-  const noteLength = visibleFeedbackLength(noteView === 'rich' ? rich : markdownToHtml(markdown));
+  const noteText = visibleFeedbackText(noteView === 'rich' ? rich : markdownToHtml(markdown));
+  const noteLength = noteText.length;
   const isOverLimit = noteLength > MAX_LENGTH;
+  /* Send needs words: screenshots, pins and images alone leave the message empty. */
+  const hasMessageText = noteText.trim().length > 0;
   const noteLabelId = useId();
 
   const switchNoteView = (view: NoteView) => {
@@ -407,6 +482,9 @@ export function GiveAiAppFeedbackDialog({
     isCaptureSupported() ? null : 'unsupported',
   );
   const fileInputRef = useRef<HTMLInputElement>(null);
+  /** The app list is open: Escape closes the list, then a later Escape closes the drawer. */
+  const [appMenuOpen, setAppMenuOpen] = useState(false);
+  const appSelectRef = useRef<SelectInstance | null>(null);
   const [auto, setAuto] = useState<AutoShot | null>(null);
   /** A Whole page / Pick a part capture the member asked for is on its way (Send waits for it). */
   const [isRequestedCapture, setIsRequestedCapture] = useState(false);
@@ -414,8 +492,12 @@ export function GiveAiAppFeedbackDialog({
   /** The bridge failed a capture this open: further captures use the screen share (after a click). */
   const [bridgeFailed, setBridgeFailed] = useState(false);
   const useBridge = canCapture && !bridgeFailed;
+  const canPickLive = useBridge && (pickViewport || Boolean(frameRef));
+  const captureNoun = appUid ? 'app' : 'page';
   const isBusy = isCapturing || Boolean(freezeSrc) || Boolean(cropSrc) || isPickingPart;
-  const isPending = isAppFeedbackPending || isContactSupportPending || isHostingImages || isRequestedCapture;
+  const isHidden = isOpen && isBusy;
+  const isSending = isAppFeedbackPending || isContactSupportPending || isHostingImages;
+  const isPending = isSending || isRequestedCapture;
   /* The picture still on its way counts: it's a slot the member can see. */
   const shotCount = screenshots.length + (auto?.status === 'capturing' ? 1 : 0);
   const atShotLimit = shotCount >= MAX_SCREENSHOTS;
@@ -423,10 +505,17 @@ export function GiveAiAppFeedbackDialog({
   /* Fresh refs for the capture effect, which must not re-run (and re-capture) when they change identity. */
   const captureRef = useRef(capture);
   const analyticsRef = useRef(analytics);
+  const onHiddenChangeRef = useRef(onHiddenChange);
   useEffect(() => {
     captureRef.current = capture;
     analyticsRef.current = analytics;
+    onHiddenChangeRef.current = onHiddenChange;
   });
+
+  /* Declared after the fresh refs, so it reads this render's callback. */
+  useEffect(() => {
+    onHiddenChangeRef.current?.(isHidden);
+  }, [isHidden]);
 
   const [submitAttempted, setSubmitAttempted] = useState(false);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
@@ -448,6 +537,7 @@ export function GiveAiAppFeedbackDialog({
   const [otherDrafts, setOtherDrafts] = useState<SavedDraft[]>([]);
   const [showDrafts, setShowDrafts] = useState(false);
   const [isDiscardPending, setIsDiscardPending] = useState(false);
+  const [isHidePending, setIsHidePending] = useState(false);
   const [showSent, setShowSent] = useState(false);
   const [isWide, setIsWide] = useState(false);
   /** The opening line of each report sent while this panel was open. */
@@ -460,6 +550,7 @@ export function GiveAiAppFeedbackDialog({
   const loadTicketRef = useRef(0);
 
   const placeHere = (): DraftPlace => {
+    if (labosOnly) return { labos: true };
     if (!appUid) return {};
     const appPath = getContext?.()?.appPath;
     return { appUid, appName, ...(appPath ? { screen: normalizeAppPath(appPath) } : {}) };
@@ -480,7 +571,7 @@ export function GiveAiAppFeedbackDialog({
       setOpenCount(openCount + 1);
       setIsWide(readWide());
       const hasDraft = Boolean(readFeedbackDraft(feedbackDraftKey(place)));
-      setAuto(canCapture && !hasDraft ? { token: openCount + 1, status: 'capturing' } : null);
+      setAuto(autoAtOpen(hasDraft, openCount + 1));
       setBridgeFailed(false);
     } else {
       /* What was in the panel stays as a draft; the next open loads it from there. */
@@ -497,6 +588,7 @@ export function GiveAiAppFeedbackDialog({
       setShortcutsOpen(false);
       setShowDrafts(false);
       setIsDiscardPending(false);
+      setIsHidePending(false);
       setShowSent(false);
       setSentReports([]);
     }
@@ -512,7 +604,16 @@ export function GiveAiAppFeedbackDialog({
     ]);
   }
 
+  /* The bridge answered after this open: its picture is taken now — unless the
+     member has moved on (added a picture, is taking one, or is sending), when a
+     late one would only surprise them. */
+  if (auto?.status === 'waiting' && canCapture) {
+    const fresh = screenshots.length === 0 && !isBusy && !isPending && !showSent;
+    setAuto(fresh ? { token: auto.token, status: 'capturing', late: true } : { token: auto.token, status: 'removed' });
+  }
+
   const autoCapturing = auto?.status === 'capturing';
+  const autoLate = auto?.status === 'capturing' && auto.late === true;
   const autoToken = auto?.token;
   useEffect(() => {
     const take = captureRef.current;
@@ -532,6 +633,7 @@ export function GiveAiAppFeedbackDialog({
           source: 'auto',
           outcome: 'succeeded',
           ms: Math.round(performance.now() - startedAt),
+          ...(autoLate && { late: true }),
         });
       })
       .catch((error: unknown) => {
@@ -544,9 +646,10 @@ export function GiveAiAppFeedbackDialog({
           outcome: 'failed',
           ms: Math.round(performance.now() - startedAt),
           error: error instanceof Error ? error.message.slice(0, 60) : 'failed',
+          ...(autoLate && { late: true }),
         });
       });
-  }, [autoCapturing, autoToken, appUid]);
+  }, [autoCapturing, autoLate, autoToken, appUid]);
 
   const removeAutoChip = () => {
     if (!auto) return;
@@ -561,7 +664,8 @@ export function GiveAiAppFeedbackDialog({
     const since = saved ? (saved.startedAt ?? saved.savedAt) : null;
     const values: FormValues = {
       ...getDefaults(),
-      app: saved?.app ?? getDefaults().app,
+      /* With no picker (the drawer inside an app) the app on screen is the only one it can go to. */
+      app: showAppPicker ? (saved?.app ?? getDefaults().app) : getDefaults().app,
       reportKind: REPORT_KIND_OPTIONS.find((option) => option.value === saved?.reportKind) ?? DEFAULT_REPORT_KIND,
       priority: PRIORITY_OPTIONS.find((option) => option.value === saved?.priority) ?? DEFAULT_PRIORITY,
     };
@@ -595,6 +699,9 @@ export function GiveAiAppFeedbackDialog({
   useEffect(() => {
     if (isOpen) loadDraft(here);
     else loadTicketRef.current += 1;
+    if (isOpen && (auto?.status === 'waiting' || auto?.status === 'draft')) {
+      analytics.onFeedbackAutoShotSkipped({ appUid, reason: auto.status === 'draft' ? 'draft' : 'no-bridge' });
+    }
     // Once per open: `here` is set in the render that opens it.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isOpen, openCount]);
@@ -636,17 +743,25 @@ export function GiveAiAppFeedbackDialog({
   }, [isOpen, loadedKey, draftKey, draftPlace, note, noteView, app, reportKind, priority, screenshots, worthKeeping]);
 
   useEffect(() => {
-    if (isOpen) setOtherDrafts(listFeedbackDrafts().filter((draft) => draft.key !== draftKey));
-  }, [isOpen, draftKey, showDrafts]);
+    if (!isOpen) return;
+    setOtherDrafts(
+      listFeedbackDrafts().filter(
+        /* No picker: a draft about another app (or the list) can't be sent from here, so only this app's other screens. */
+        /* LabOS-wide: every draft goes to LabOS - AI Apps, so one draft and no list (LAB-2879). */
+        (draft) => !labosOnly && draft.key !== draftKey && (showAppPicker || draft.place?.appUid === appUid),
+      ),
+    );
+  }, [isOpen, draftKey, showDrafts, showAppPicker, appUid, labosOnly]);
 
   /* The draft in the panel is already kept as it stands. */
   const openDraft = (draft: SavedDraft) => {
-    if (auto?.status === 'capturing') setAuto({ token: auto.token, status: 'removed' });
+    if (auto?.status === 'capturing' || auto?.status === 'waiting') setAuto({ token: auto.token, status: 'removed' });
     setShowDrafts(false);
     loadDraft(draft.place ?? {});
   };
 
   const placeLabel = (place: DraftPlace) => {
+    if (place.labos) return 'a LabOS page';
     if (!place.appUid) return 'AI Apps list';
     const name = apps.find((item) => item.uid === place.appUid)?.name ?? place.appName ?? 'An app';
     return place.screen ? `${name} · ${place.screen}` : name;
@@ -661,7 +776,8 @@ export function GiveAiAppFeedbackDialog({
   };
 
   useLayoutEffect(() => {
-    if (!isOpen) {
+    /* The drawer is not anchored: nothing to measure. */
+    if (!isOpen || isDrawer) {
       setOverlayStyle(undefined);
       return;
     }
@@ -684,7 +800,7 @@ export function GiveAiAppFeedbackDialog({
       cancelAnimationFrame(frame);
       rootStyle?.disconnect();
     };
-  }, [isOpen, anchorRef, placement]);
+  }, [isOpen, isDrawer, anchorRef, placement]);
 
   const resetCapture = () => {
     setIsCapturing(false);
@@ -711,11 +827,12 @@ export function GiveAiAppFeedbackDialog({
   /* A fresh form for the place this panel was opened on, as if it had just been opened. */
   const giveMoreFeedback = useCallback(() => {
     const hasDraft = Boolean(readFeedbackDraft(feedbackDraftKey(here)));
-    setAuto(canCapture && !hasDraft ? { token: openCount + 1, status: 'capturing' } : null);
+    setAuto(autoAtOpen(hasDraft, openCount + 1));
     setBridgeFailed(false);
     setOpenCount(openCount + 1);
     setShowSent(false);
-  }, [here, canCapture, openCount]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [here, canCapture, captureExpected, openCount]);
 
   /**
    * One place to land a failed capture: report it, say the right thing, and
@@ -732,12 +849,23 @@ export function GiveAiAppFeedbackDialog({
     if (isPersistentReason(error.reason)) setCaptureClosedBy(error.reason);
   };
 
+  /* The member asked for a picture themselves: a late automatic one would be a second, unasked. */
+  const dropWaitingAuto = () => {
+    if (auto?.status === 'waiting') setAuto({ token: auto.token, status: 'removed' });
+  };
+
   const onTakeScreenshot = async () => {
+    dropWaitingAuto();
     analytics.onFeedbackScreenshotClicked();
+    /* Hidden before the share prompt, not after it: the stream's first frame is
+       painted when the member accepts, and the grab below reads that frame. Hiding
+       only once the stream exists left the panel in the picture (LAB-2759). */
+    flushSync(() => setIsCapturing(true));
     let stream: MediaStream;
     try {
       stream = await requestTabCapture();
     } catch (error) {
+      setIsCapturing(false);
       if (error instanceof CaptureError) {
         handleCaptureFailure(error, 'request');
         return;
@@ -747,7 +875,6 @@ export function GiveAiAppFeedbackDialog({
       return;
     }
 
-    flushSync(() => setIsCapturing(true));
     try {
       await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
       const frame = await grabVideoFrame(stream);
@@ -793,7 +920,7 @@ export function GiveAiAppFeedbackDialog({
       });
       /* No automatic screen share: the browser only allows one straight from a click. */
       setBridgeFailed(true);
-      toast.error('Couldn’t capture the app. Try again — it will use screen sharing.');
+      toast.error(`Couldn’t capture the ${captureNoun}. Try again — it will use screen sharing.`);
       return null;
     } finally {
       setIsRequestedCapture(false);
@@ -815,7 +942,7 @@ export function GiveAiAppFeedbackDialog({
   };
 
   const onPickPart = () => {
-    if (!useBridge || !frameRef) {
+    if (!canPickLive) {
       analytics.onFeedbackScreenShareFallback({ reason: 'capture-failed' });
       void onTakeScreenshot();
       return;
@@ -944,11 +1071,11 @@ export function GiveAiAppFeedbackDialog({
     let trimmedMessage = note.trimEnd();
     const opening = firstLine(markdownToHtml(trimmedMessage));
 
-    if (!app?.value || !hasFeedbackContent(trimmedMessage, screenshots.length + pins.length)) {
+    if (!app?.value || !hasMessageText) {
       return;
     }
     /* Sending doesn't wait for the automatic screenshot: it goes without it. */
-    if (auto?.status === 'capturing') setAuto({ token: auto.token, status: 'removed' });
+    if (auto?.status === 'capturing' || auto?.status === 'waiting') setAuto({ token: auto.token, status: 'removed' });
 
     /* Context and pins-as-data describe the app on screen; feedback switched to
        another app in the picker gets neither (its pins would be located on the
@@ -1001,7 +1128,7 @@ export function GiveAiAppFeedbackDialog({
 
       submitContactSupport(
         {
-          topic: 'AI Apps Feedback',
+          topic: 'LabOS Feedback',
           email,
           name,
           /* Support reads it as an email, which shows markdown as plain text. */
@@ -1011,6 +1138,8 @@ export function GiveAiAppFeedbackDialog({
             uid: currentUser?.uid || '',
             page: window.location.toString(),
           },
+          reportKind,
+          priority,
         },
         {
           onSuccess: () => {
@@ -1054,7 +1183,7 @@ export function GiveAiAppFeedbackDialog({
   });
 
   useEffect(() => {
-    if (!isOpen) return;
+    if (!formActive) return;
 
     const onKey = (event: KeyboardEvent) => {
       if (shortcutsOpen) return;
@@ -1088,7 +1217,7 @@ export function GiveAiAppFeedbackDialog({
       }
 
       if (isShortcutsKey(event)) {
-        if (isBusy || isDiscardPending) return;
+        if (isBusy || isDiscardPending || isHidePending) return;
         event.preventDefault();
         analytics.onFeedbackShortcutsHelpOpened();
         setShortcutsOpen(true);
@@ -1102,12 +1231,21 @@ export function GiveAiAppFeedbackDialog({
         return;
       }
 
+      if (showAppPicker && isAppListChord(event)) {
+        event.preventDefault();
+        event.stopImmediatePropagation();
+        if (isBusy || isPending) return;
+        appSelectRef.current?.focus();
+        appSelectRef.current?.openMenu('first');
+        return;
+      }
+
       if (isScreenshotChord(event)) {
         event.preventDefault();
         event.stopImmediatePropagation();
         if (isBusy || isPending) return;
         analytics.onFeedbackShortcutUsed({ action: 'screenshot' });
-        if (useBridge && frameRef) {
+        if (canPickLive) {
           if (!atShotLimit) setIsPickingPart(true);
         } else if (captureClosedBy) {
           fileInputRef.current?.click();
@@ -1119,7 +1257,7 @@ export function GiveAiAppFeedbackDialog({
 
       if (isBusy || !isSendChord(event)) return;
       event.preventDefault();
-      if (isPending || isOverLimit) return;
+      if (isPending || isOverLimit || !hasMessageText) return;
       analytics.onFeedbackShortcutUsed({ action: 'submit' });
       void onSubmit();
     };
@@ -1127,454 +1265,505 @@ export function GiveAiAppFeedbackDialog({
     document.addEventListener('keydown', onKey);
     return () => document.removeEventListener('keydown', onKey);
   }, [
-    isOpen,
+    formActive,
     shortcutsOpen,
     pendingRemoveId,
     isDiscardPending,
+    isHidePending,
     isBusy,
     isPending,
     isOverLimit,
+    hasMessageText,
     captureClosedBy,
     showSent,
     giveMoreFeedback,
     onSubmit,
     onRemoveShot,
     analytics,
-    useBridge,
-    frameRef,
+    canPickLive,
     atShotLimit,
+    showAppPicker,
   ]);
 
-  return (
+  const closeOnEscape = !isBusy && !pendingRemoveId && !shortcutsOpen && !isDiscardPending && !isHidePending;
+
+  /* Drawer: Esc closes it, as Modal's closeOnEscape does for the popover, unless something on top owns Esc
+     (a confirm, the shortcuts sheet, a capture). On the Comments tab, comment mode owns Esc. */
+  useEffect(() => {
+    if (!isDrawer || !formActive) return;
+    const onKey = (event: KeyboardEvent) => {
+      /* The app list handles its own Escape. Closing the drawer here would throw the choice away. */
+      if (event.key !== 'Escape' || event.defaultPrevented || !closeOnEscape || appMenuOpen) return;
+      onClose();
+    };
+    document.addEventListener('keydown', onKey);
+    return () => document.removeEventListener('keydown', onKey);
+  }, [isDrawer, formActive, closeOnEscape, onClose, appMenuOpen]);
+
+  /* Drawer: the Comments tab is a list beside the app, so it is always the narrow drawer. */
+  const isWideShown = isWide && !showingAlt;
+  const title = isDrawer && appUid ? `Feedback · ${app?.label ?? appName ?? 'this app'}` : 'Give feedback';
+
+  /* Drawer with a switcher: the form's own links sit beside it, so the title row keeps room for the app's name. */
+  const formLinks = (
     <>
-      <Modal
-        isOpen={isOpen}
-        onClose={onClose}
-        closeOnBackdropClick={false}
-        /* `pendingRemoveId` is in here but NOT in `isBusy`, which also hides this
-           overlay: while the delete confirmation is up, Escape has to stop
-           reaching this dialog, but the dialog it is asking about must stay
-           visible behind it.
+      {!showingAlt && !showSent && otherDrafts.length > 0 && (
+        <button
+          type="button"
+          className={s.shortcutsLink}
+          aria-expanded={showDrafts}
+          onClick={() => setShowDrafts((open) => !open)}
+        >
+          Drafts · {otherDrafts.length}
+        </button>
+      )}
+      {!showingAlt && (
+        <button
+          type="button"
+          tabIndex={-1}
+          className={clsx(s.shortcutsLink, s.shortcutsHelpLink)}
+          onClick={() => {
+            analytics.onFeedbackShortcutsHelpOpened();
+            setShortcutsOpen(true);
+          }}
+        >
+          Shortcuts
+        </button>
+      )}
+    </>
+  );
 
-           Without the guard, Escape closes the whole feedback panel and takes
-           the typed draft with it — `Modal` registers its handler on `document`
-           in the capture phase and calls `stopImmediatePropagation`, so nothing
-           the confirmation registers later could ever intercept it. */
-        closeOnEscape={!isBusy && !pendingRemoveId && !shortcutsOpen && !isDiscardPending}
-        overlayClassname={clsx(
-          s.overlay,
-          placement === 'above' && s.overlayAbove,
-          isWide && s.overlayWide,
-          isBusy && s.overlayHidden,
-        )}
-        overlayStyle={overlayStyle}
-        className={clsx(s.modalContainer, isWide && s.modalContainerWide)}
-      >
-        <div className={s.root}>
-          <div className={s.header}>
-            {headerTabs ?? <h2 className={s.title}>Give feedback</h2>}
-            <div className={s.headerActions}>
-              {!showSent && otherDrafts.length > 0 && (
-                <button
-                  type="button"
-                  className={s.shortcutsLink}
-                  aria-expanded={showDrafts}
-                  onClick={() => setShowDrafts((open) => !open)}
-                >
-                  Drafts · {otherDrafts.length}
-                </button>
+  const panel = (
+    <div className={clsx(s.root, isDrawer && dw.root)}>
+      <div className={clsx(s.header, isDrawer && switchSlot && dw.headerWithSwitch)}>
+        {headerTabs ?? <h2 className={clsx(s.title, isDrawer && dw.title)}>{title}</h2>}
+        <div className={clsx(s.headerActions, isDrawer && dw.headerActions)}>
+          {!(isDrawer && switchSlot) && formLinks}
+          {!showingAlt && (
+            <button
+              type="button"
+              tabIndex={-1}
+              className={s.closeButton}
+              aria-label={isWide ? 'Narrower' : 'Wider'}
+              title={isWide ? 'Narrower' : 'Wider'}
+              onClick={() => {
+                writeWide(!isWide);
+                setIsWide(!isWide);
+              }}
+            >
+              {isWide ? <NarrowerIcon /> : <WiderIcon />}
+            </button>
+          )}
+          <button type="button" tabIndex={-1} className={s.closeButton} onClick={onClose} aria-label="Close">
+            <CloseIcon width={16} height={16} />
+          </button>
+        </div>
+      </div>
+      {isDrawer && switchSlot && (
+        <div className={dw.switchRow}>
+          {switchSlot}
+          <div className={dw.formLinks}>{formLinks}</div>
+        </div>
+      )}
+      {showingAlt && <div className={dw.altPane}>{altBody}</div>}
+      <div className={clsx(dw.formPane, showingAlt && dw.paneHidden)}>
+        {showSent ? (
+          <div className={s.content}>
+            <div className={s.sent} role="status">
+              <h3 className={s.sentTitle}>Feedback sent</h3>
+              <p className={s.sentText}>Thanks for your feedback!</p>
+              {sentToApp && (
+                <Link href="/pl-infra/ai-apps/feedback/mine" className={s.sentLink} onClick={onClose}>
+                  See your feedback and its status
+                </Link>
               )}
-              <button
-                type="button"
-                className={s.shortcutsLink}
-                onClick={() => {
-                  analytics.onFeedbackShortcutsHelpOpened();
-                  setShortcutsOpen(true);
-                }}
-              >
-                Shortcuts
-              </button>
-              <button
-                type="button"
-                className={s.closeButton}
-                aria-label={isWide ? 'Narrower' : 'Wider'}
-                title={isWide ? 'Narrower' : 'Wider'}
-                onClick={() => {
-                  writeWide(!isWide);
-                  setIsWide(!isWide);
-                }}
-              >
-                {isWide ? <NarrowerIcon /> : <WiderIcon />}
-              </button>
-              <button type="button" className={s.closeButton} onClick={onClose} aria-label="Close">
-                <CloseIcon width={16} height={16} />
-              </button>
             </div>
+            <div className={s.footerActions}>
+              <Button
+                style="border"
+                variant="neutral"
+                className={s.footerButton}
+                onClick={onClose}
+                aria-keyshortcuts="Escape"
+              >
+                Close
+                <kbd className={clsx(s.kbd, s.kbdHint)} aria-hidden="true">
+                  Esc
+                </kbd>
+              </Button>
+              <Button
+                autoFocus
+                className={s.footerButton}
+                onClick={giveMoreFeedback}
+                aria-keyshortcuts={shortcuts.sendAria}
+              >
+                Give more feedback
+                <kbd className={clsx(s.kbd, s.kbdOnPrimary, s.kbdHint)} aria-hidden="true">
+                  {shortcuts.send}
+                </kbd>
+              </Button>
+            </div>
+            {sentReports.length > 1 && (
+              <div className={s.drafts}>
+                <p className={s.fieldLabel}>Sent while this was open · {sentReports.length}</p>
+                <ul className={s.draftList}>
+                  {sentReports.map((opening, index) => (
+                    <li key={index} className={s.sentRow}>
+                      {opening || 'No text'}
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
           </div>
-
-          {showSent ? (
+        ) : (
+          <>
             <div className={s.content}>
-              <div className={s.sent} role="status">
-                <h3 className={s.sentTitle}>Feedback sent</h3>
-                <p className={s.sentText}>Thanks for your feedback!</p>
-                {sentToApp && (
-                  <Link href="/pl-infra/ai-apps/feedback/mine" className={s.sentLink} onClick={onClose}>
-                    See your feedback and its status
-                  </Link>
-                )}
-              </div>
-              <div className={s.footerActions}>
-                <Button
-                  style="border"
-                  variant="neutral"
-                  className={s.footerButton}
-                  onClick={onClose}
-                  aria-keyshortcuts="Escape"
-                >
-                  Close
-                  <kbd className={s.kbd} aria-hidden="true">
-                    Esc
-                  </kbd>
-                </Button>
-                <Button
-                  autoFocus
-                  className={s.footerButton}
-                  onClick={giveMoreFeedback}
-                  aria-keyshortcuts={shortcuts.sendAria}
-                >
-                  Give more feedback
-                  <kbd className={clsx(s.kbd, s.kbdOnPrimary)} aria-hidden="true">
-                    {shortcuts.send}
-                  </kbd>
-                </Button>
-              </div>
-              {sentReports.length > 1 && (
+              {showDrafts && otherDrafts.length > 0 && (
                 <div className={s.drafts}>
-                  <p className={s.fieldLabel}>Sent while this was open · {sentReports.length}</p>
+                  <p className={s.fieldLabel}>Unsent, kept in this browser · {otherDrafts.length}</p>
                   <ul className={s.draftList}>
-                    {sentReports.map((opening, index) => (
-                      <li key={index} className={s.sentRow}>
-                        {opening || 'No text'}
+                    {otherDrafts.map((draft) => (
+                      <li key={draft.key}>
+                        <button type="button" className={s.draftRow} onClick={() => openDraft(draft)}>
+                          <span className={s.draftTitle}>
+                            {firstLine(draft.view ? markdownToHtml(draft.message) : draft.message) || 'No words yet'}
+                          </span>
+                          <span className={s.draftMeta}>
+                            {placeLabel(draft.place ?? {})} · {formatDraftTime(draft.savedAt)}
+                            {draft.pictures
+                              ? ` · ${draft.pictures} ${draft.pictures === 1 ? 'picture' : 'pictures'}`
+                              : ''}
+                          </span>
+                        </button>
                       </li>
                     ))}
                   </ul>
+                  <p className={s.shotNote}>
+                    Choosing one puts it in this panel, pictures and all
+                    {worthKeeping ? '; the one here now is kept' : ''}.
+                  </p>
                 </div>
               )}
-            </div>
-          ) : (
-            <>
-              <div className={s.content}>
-                {showDrafts && otherDrafts.length > 0 && (
-                  <div className={s.drafts}>
-                    <p className={s.fieldLabel}>Unsent, kept in this browser · {otherDrafts.length}</p>
-                    <ul className={s.draftList}>
-                      {otherDrafts.map((draft) => (
-                        <li key={draft.key}>
-                          <button type="button" className={s.draftRow} onClick={() => openDraft(draft)}>
-                            <span className={s.draftTitle}>
-                              {firstLine(draft.view ? markdownToHtml(draft.message) : draft.message) || 'No words yet'}
-                            </span>
-                            <span className={s.draftMeta}>
-                              {placeLabel(draft.place ?? {})} · {formatDraftTime(draft.savedAt)}
-                              {draft.pictures
-                                ? ` · ${draft.pictures} ${draft.pictures === 1 ? 'picture' : 'pictures'}`
-                                : ''}
-                            </span>
-                          </button>
-                        </li>
-                      ))}
-                    </ul>
-                    <p className={s.shotNote}>
-                      Choosing one puts it in this panel, pictures and all
-                      {worthKeeping ? '; the one here now is kept' : ''}.
-                    </p>
+              <FormProvider {...methods}>
+                <div
+                  className={s.form}
+                  onKeyDownCapture={(event) => {
+                    /* Kept from Quill, which would type a tab: Tab moves to the next field. */
+                    if (event.key === 'Tab' && (event.target as HTMLElement).isContentEditable) event.stopPropagation();
+                  }}
+                >
+                  <div className={s.formGroup}>
+                    {restoredSince !== null && worthKeeping && (
+                      <p className={s.draftNote}>
+                        Your unsent draft{' '}
+                        {isHere
+                          ? `for this ${here.screen ? 'screen' : appUid ? 'app' : 'page'}`
+                          : `started on ${placeLabel(draftPlace)}`}
+                        , kept in this browser since {formatDraftTime(restoredSince)}.
+                      </p>
+                    )}
+                    {/* Drawer: only where there is no app on screen (the grid). Inside an app the title names it. */}
+                    {showAppPicker && (
+                      <>
+                        <FormSelect
+                          name="app"
+                          label="Which app is this about?"
+                          placeholder="Select an app…"
+                          options={appOptions}
+                          disabled={isAppsLoading}
+                          isRequired
+                          selectRef={appSelectRef}
+                          onMenuOpen={() => setAppMenuOpen(true)}
+                          onMenuClose={() => setAppMenuOpen(false)}
+                          // Portalled + fixed so the menu escapes `.root`'s overflow mask and
+                          // `auto` can measure viewport space below the control. Forcing
+                          // `top` made the list open upward over the nav even though the
+                          // field sits at the top of this panel.
+                          menuPortalTarget={typeof document === 'undefined' ? null : document.body}
+                        />
+                        {submitAttempted && !watch('app') && <p className={s.fieldError}>Please select an app</p>}
+                      </>
+                    )}
                   </div>
-                )}
-                <FormProvider {...methods}>
-                  <div
-                    className={s.form}
-                    onKeyDownCapture={(event) => {
-                      /* Kept from Quill, which would type a tab: Tab moves to the next field. */
-                      if (event.key === 'Tab' && (event.target as HTMLElement).isContentEditable)
-                        event.stopPropagation();
-                    }}
-                  >
-                    <div className={s.formGroup}>
-                      {restoredSince !== null && worthKeeping && (
-                        <p className={s.draftNote}>
-                          Your unsent draft{' '}
-                          {isHere
-                            ? `for this ${here.screen ? 'screen' : appUid ? 'app' : 'page'}`
-                            : `started on ${placeLabel(draftPlace)}`}
-                          , kept in this browser since {formatDraftTime(restoredSince)}.
+
+                  <div className={clsx(s.formGroup, s.shotsColumn)}>
+                    {pins.length > 0 && onEditPins && <PinSummary pins={pins} onEdit={onEditPins} />}
+
+                    <div className={s.shots}>
+                      <p className={s.fieldLabel}>
+                        Screenshots
+                        {shotCount > 0 && <span className={s.shotCount}> · {shotCount}</span>}
+                      </p>
+                      {auto?.status === 'capturing' && (
+                        <div
+                          className={clsx(s.shot, s.shotPending)}
+                          role="status"
+                          aria-label={`Capturing the ${captureNoun}`}
+                        >
+                          <span className={s.shotPendingText}>Capturing the {captureNoun}…</span>
+                          <div className={s.shotActions}>
+                            <button
+                              type="button"
+                              className={s.shotAction}
+                              aria-label="Remove screenshot"
+                              onClick={removeAutoChip}
+                            >
+                              <CloseIcon width={12} height={12} />
+                            </button>
+                          </div>
+                        </div>
+                      )}
+                      {bridgeMissing && (
+                        <p className={s.shotNote}>
+                          This app is built on an older starter kit, so instant screenshots aren&apos;t available. Its
+                          author can update it to turn them on.
                         </p>
                       )}
-                      <FormSelect
-                        name="app"
-                        label="Which app is this about?"
-                        placeholder="Select an app…"
-                        options={appOptions}
-                        disabled={isAppsLoading}
-                        isRequired
-                        // Portalled + fixed so the menu escapes `.root`'s overflow mask and
-                        // `auto` can measure viewport space below the control. Forcing
-                        // `top` made the list open upward over the nav even though the
-                        // field sits at the top of this panel.
-                        menuPortalTarget={typeof document === 'undefined' ? null : document.body}
-                      />
-                      {submitAttempted && !watch('app') && <p className={s.fieldError}>Please select an app</p>}
-                    </div>
-
-                    <div className={clsx(s.formGroup, s.shotsColumn)}>
-                      {pins.length > 0 && onEditPins && <PinSummary pins={pins} onEdit={onEditPins} />}
-
-                      <div className={s.shots}>
-                        <p className={s.fieldLabel}>
-                          Screenshots
-                          {shotCount > 0 && <span className={s.shotCount}> · {shotCount}</span>}
+                      {auto?.status === 'failed' && screenshots.length === 0 && (
+                        <p className={s.shotNote}>
+                          Couldn’t capture the {captureNoun} automatically — add a screenshot below.
                         </p>
-                        {auto?.status === 'capturing' && (
-                          <div className={clsx(s.shot, s.shotPending)} role="status" aria-label="Capturing the app">
-                            <span className={s.shotPendingText}>Capturing the app…</span>
+                      )}
+                      {screenshots.map((shot, index) => (
+                        <figure key={shot.id} className={s.shotFigure}>
+                          <div className={s.shot}>
+                            <button
+                              type="button"
+                              className={s.shotImage}
+                              aria-label={`Open screenshot ${index + 1}`}
+                              onClick={() => onEditShot(shot)}
+                            >
+                              {/* Marks show on the preview too, so nothing drawn is out of sight (prototype). */}
+                              {hasAnyAnnotation(shot.annotations) ? (
+                                <AnnotatedPreview
+                                  src={shot.imageDataUrl}
+                                  alt={`Screenshot ${index + 1}`}
+                                  annotations={shot.annotations}
+                                />
+                              ) : (
+                                <img src={shot.imageDataUrl} alt={`Screenshot ${index + 1}`} />
+                              )}
+                            </button>
                             <div className={s.shotActions}>
                               <button
                                 type="button"
                                 className={s.shotAction}
-                                aria-label="Remove screenshot"
-                                onClick={removeAutoChip}
+                                aria-label={`Annotate screenshot ${index + 1}`}
+                                onClick={() => onEditShot(shot)}
+                              >
+                                <PencilSimpleLineIcon width={12} height={12} />
+                                <span aria-hidden="true">Annotate</span>
+                              </button>
+                              <button
+                                type="button"
+                                className={s.shotAction}
+                                aria-label={`Remove screenshot ${index + 1}`}
+                                onClick={() => {
+                                  if (shot.source === 'auto') {
+                                    analytics.onFeedbackAutoShotRemoved({ appUid, whileCapturing: false });
+                                  }
+                                  requestRemoveShot(shot);
+                                }}
                               >
                                 <CloseIcon width={12} height={12} />
                               </button>
                             </div>
                           </div>
-                        )}
-                        {bridgeMissing && (
-                          <p className={s.shotNote}>
-                            This app is built on an older starter kit, so instant screenshots aren&apos;t available. Its
-                            author can update it to turn them on.
-                          </p>
-                        )}
-                        {auto?.status === 'failed' && screenshots.length === 0 && (
-                          <p className={s.shotNote}>Couldn’t capture the app automatically — add a screenshot below.</p>
-                        )}
-                        {screenshots.map((shot, index) => (
-                          <figure key={shot.id} className={s.shotFigure}>
-                            <div className={s.shot}>
-                              <button
-                                type="button"
-                                className={s.shotImage}
-                                aria-label={`Open screenshot ${index + 1}`}
-                                onClick={() => onEditShot(shot)}
-                              >
-                                {/* Marks show on the preview too, so nothing drawn is out of sight (prototype). */}
-                                {hasAnyAnnotation(shot.annotations) ? (
-                                  <AnnotatedPreview
-                                    src={shot.imageDataUrl}
-                                    alt={`Screenshot ${index + 1}`}
-                                    annotations={shot.annotations}
-                                  />
-                                ) : (
-                                  <img src={shot.imageDataUrl} alt={`Screenshot ${index + 1}`} />
-                                )}
-                              </button>
-                              <div className={s.shotActions}>
-                                <button
-                                  type="button"
-                                  className={s.shotAction}
-                                  aria-label={`Annotate screenshot ${index + 1}`}
-                                  onClick={() => onEditShot(shot)}
-                                >
-                                  <PencilSimpleLineIcon width={12} height={12} />
-                                  <span aria-hidden="true">Annotate</span>
-                                </button>
-                                <button
-                                  type="button"
-                                  className={s.shotAction}
-                                  aria-label={`Remove screenshot ${index + 1}`}
-                                  onClick={() => {
-                                    if (shot.source === 'auto') {
-                                      analytics.onFeedbackAutoShotRemoved({ appUid, whileCapturing: false });
-                                    }
-                                    requestRemoveShot(shot);
-                                  }}
-                                >
-                                  <CloseIcon width={12} height={12} />
-                                </button>
-                              </div>
-                            </div>
-                            {shot.source === 'page' && <figcaption className={s.shotCaption}>Whole page</figcaption>}
-                            {shot.source === 'part' && (
-                              <figcaption className={s.shotCaption}>Part of the page</figcaption>
-                            )}
-                          </figure>
-                        ))}
-                        {canCapture ? (
+                          {shot.source === 'page' && <figcaption className={s.shotCaption}>Whole page</figcaption>}
+                          {shot.source === 'part' && (
+                            <figcaption className={s.shotCaption}>Part of the page</figcaption>
+                          )}
+                        </figure>
+                      ))}
+                      {canCapture ? (
+                        <div className={s.shotButtons}>
+                          <button
+                            type="button"
+                            className={s.screenshotButton}
+                            onClick={() => void onWholePage()}
+                            disabled={isPending || atShotLimit}
+                          >
+                            <CameraIcon />
+                            Whole page
+                          </button>
+                          <button
+                            type="button"
+                            className={s.screenshotButton}
+                            onClick={onPickPart}
+                            disabled={isPending || atShotLimit}
+                            aria-keyshortcuts={shortcuts.screenshotAria}
+                          >
+                            <CrosshairIcon />
+                            Pick a part
+                            <kbd className={clsx(s.kbd, s.kbdHint)} aria-hidden="true">
+                              {shortcuts.screenshot}
+                            </kbd>
+                          </button>
+                        </div>
+                      ) : (
+                        <>
+                          <p className={s.screenshotHint}>{SCREENSHOT_HINTS[captureClosedBy ?? 'open']}</p>
                           <div className={s.shotButtons}>
-                            <button
-                              type="button"
-                              className={s.screenshotButton}
-                              onClick={() => void onWholePage()}
-                              disabled={isPending || atShotLimit}
-                            >
-                              <CameraIcon />
-                              Whole page
-                            </button>
-                            <button
-                              type="button"
-                              className={s.screenshotButton}
-                              onClick={onPickPart}
-                              disabled={isPending || atShotLimit}
-                              aria-keyshortcuts={shortcuts.screenshotAria}
-                            >
-                              <CrosshairIcon />
-                              Pick a part
-                              <kbd className={s.kbd} aria-hidden="true">
-                                {shortcuts.screenshot}
-                              </kbd>
-                            </button>
-                          </div>
-                        ) : (
-                          <>
-                            <p className={s.screenshotHint}>{SCREENSHOT_HINTS[captureClosedBy ?? 'open']}</p>
-                            <div className={s.shotButtons}>
-                              {captureClosedBy ? (
-                                <>
-                                  <button
-                                    type="button"
-                                    className={s.screenshotButton}
-                                    onClick={() => fileInputRef.current?.click()}
-                                    disabled={isPending}
-                                    aria-keyshortcuts={shortcuts.screenshotAria}
-                                  >
-                                    <ImageIcon />
-                                    Attach image
-                                    <kbd className={s.kbd} aria-hidden="true">
-                                      {shortcuts.screenshot}
-                                    </kbd>
-                                  </button>
-                                  <input
-                                    ref={fileInputRef}
-                                    type="file"
-                                    accept="image/*"
-                                    className={s.fileInput}
-                                    onChange={onAttachImage}
-                                    aria-label="Attach image"
-                                  />
-                                </>
-                              ) : (
+                            {captureClosedBy ? (
+                              <>
                                 <button
                                   type="button"
                                   className={s.screenshotButton}
-                                  onClick={onTakeScreenshot}
+                                  onClick={() => {
+                                    dropWaitingAuto();
+                                    fileInputRef.current?.click();
+                                  }}
                                   disabled={isPending}
                                   aria-keyshortcuts={shortcuts.screenshotAria}
                                 >
-                                  <CameraIcon />
-                                  Take screenshot
-                                  <kbd className={s.kbd} aria-hidden="true">
+                                  <ImageIcon />
+                                  Attach image
+                                  <kbd className={clsx(s.kbd, s.kbdHint)} aria-hidden="true">
                                     {shortcuts.screenshot}
                                   </kbd>
                                 </button>
-                              )}
-                            </div>
-                          </>
-                        )}
-                        {atShotLimit && <p className={s.shotNote}>Up to {MAX_SCREENSHOTS} screenshots.</p>}
-                      </div>
-                    </div>
-
-                    <div className={s.writing}>
-                      <div className={s.noteHeader}>
-                        <p className={s.fieldLabel} id={noteLabelId}>
-                          Your feedback
-                        </p>
-                        <div className={s.noteViews} role="tablist" aria-label="Show the note as">
-                          {(['rich', 'markdown'] as const).map((view) => (
-                            <button
-                              key={view}
-                              type="button"
-                              role="tab"
-                              aria-selected={noteView === view}
-                              className={clsx(s.noteView, noteView === view && s.noteViewActive)}
-                              onClick={() => switchNoteView(view)}
-                            >
-                              {view === 'rich' ? 'Rich' : 'Markdown'}
-                            </button>
-                          ))}
-                        </div>
-                      </div>
-                      {noteView === 'rich' ? (
-                        <FormEditor
-                          name="rich"
-                          placeholder={FEEDBACK_PLACEHOLDER}
-                          simplified
-                          toolbarConfig={FEEDBACK_TOOLBAR}
-                          markdownShortcuts
-                          minHeight={isWide ? 360 : 120}
-                          className={s.editor}
-                        />
-                      ) : (
-                        <textarea
-                          {...register('markdown')}
-                          aria-labelledby={noteLabelId}
-                          placeholder={FEEDBACK_PLACEHOLDER}
-                          className={s.noteSource}
-                          style={{ minHeight: isWide ? 402 : 162 }}
-                        />
+                                <input
+                                  ref={fileInputRef}
+                                  type="file"
+                                  accept="image/*"
+                                  className={s.fileInput}
+                                  onChange={onAttachImage}
+                                  aria-label="Attach image"
+                                />
+                              </>
+                            ) : (
+                              <button
+                                type="button"
+                                className={s.screenshotButton}
+                                onClick={onTakeScreenshot}
+                                disabled={isPending}
+                                aria-keyshortcuts={shortcuts.screenshotAria}
+                              >
+                                <CameraIcon />
+                                Take screenshot
+                                <kbd className={clsx(s.kbd, s.kbdHint)} aria-hidden="true">
+                                  {shortcuts.screenshot}
+                                </kbd>
+                              </button>
+                            )}
+                          </div>
+                        </>
                       )}
-                      <span className={clsx(s.noteCount, isOverLimit && s.noteCountOver)}>
-                        {noteLength} / {MAX_LENGTH}
-                      </span>
-                    </div>
-
-                    <div className={s.triage}>
-                      <FormSelect
-                        name="reportKind"
-                        label="Kind"
-                        placeholder="Kind"
-                        options={REPORT_KIND_OPTIONS}
-                        menuPortalTarget={typeof document === 'undefined' ? null : document.body}
-                      />
-                      <FormSelect
-                        name="priority"
-                        label="Priority"
-                        placeholder="Priority"
-                        options={PRIORITY_OPTIONS}
-                        menuPortalTarget={typeof document === 'undefined' ? null : document.body}
-                      />
+                      {atShotLimit && <p className={s.shotNote}>Up to {MAX_SCREENSHOTS} screenshots.</p>}
                     </div>
                   </div>
-                </FormProvider>
 
-                {/* Portalled out: this panel is a small anchored popover, and a
-                `fixed` child of it is laid out against the popover rather than
-                the viewport wherever a transform survives on the container. */}
-                <ConfirmLayer isOpen={Boolean(pendingRemoveShot)}>
-                  <ConfirmDialog
-                    isOpen
-                    title="Delete screenshot?"
-                    message="This screenshot and the annotations on it will be removed from your feedback."
-                    confirmText="Delete"
-                    cancelText="Keep"
-                    onConfirm={() => {
-                      if (pendingRemoveShot) onRemoveShot(pendingRemoveShot.id);
-                      setPendingRemoveId(null);
-                    }}
-                    onCancel={() => setPendingRemoveId(null)}
-                  />
-                </ConfirmLayer>
-                <ConfirmLayer isOpen={isDiscardPending}>
-                  <ConfirmDialog
-                    isOpen
-                    title="Discard this draft?"
-                    message="What you wrote and your screenshots, with the marks on them, will be deleted from this browser."
-                    confirmText="Discard"
-                    cancelText="Keep"
-                    onConfirm={discardDraft}
-                    onCancel={() => setIsDiscardPending(false)}
-                  />
-                </ConfirmLayer>
+                  <div className={s.writing}>
+                    <div className={s.noteHeader}>
+                      <p className={s.fieldLabel} id={noteLabelId}>
+                        Your feedback
+                      </p>
+                      <div className={s.noteViews} role="tablist" aria-label="Show the note as">
+                        {(['rich', 'markdown'] as const).map((view) => (
+                          <button
+                            key={view}
+                            type="button"
+                            role="tab"
+                            aria-selected={noteView === view}
+                            className={clsx(s.noteView, noteView === view && s.noteViewActive)}
+                            onClick={() => switchNoteView(view)}
+                          >
+                            {view === 'rich' ? 'Rich' : 'Markdown'}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                    {noteView === 'rich' ? (
+                      <FormEditor
+                        name="rich"
+                        placeholder={FEEDBACK_PLACEHOLDER}
+                        simplified
+                        toolbarConfig={FEEDBACK_TOOLBAR}
+                        markdownShortcuts
+                        minHeight={isWide ? 360 : 120}
+                        className={s.editor}
+                      />
+                    ) : (
+                      <textarea
+                        {...register('markdown')}
+                        aria-labelledby={noteLabelId}
+                        placeholder={FEEDBACK_PLACEHOLDER}
+                        className={s.noteSource}
+                        style={{ minHeight: isWide ? 402 : 162 }}
+                      />
+                    )}
+                    <span className={clsx(s.noteCount, isOverLimit && s.noteCountOver)}>
+                      {noteLength} / {MAX_LENGTH}
+                    </span>
+                  </div>
 
+                  <div className={s.triage}>
+                    <FormSelect
+                      name="reportKind"
+                      label="Kind"
+                      placeholder="Kind"
+                      options={REPORT_KIND_OPTIONS}
+                      menuPortalTarget={typeof document === 'undefined' ? null : document.body}
+                    />
+                    <FormSelect
+                      name="priority"
+                      label="Priority"
+                      placeholder="Priority"
+                      options={PRIORITY_OPTIONS}
+                      menuPortalTarget={typeof document === 'undefined' ? null : document.body}
+                    />
+                  </div>
+                </div>
+              </FormProvider>
+
+              {/* Portalled out: this panel is a small anchored popover, and a
+              `fixed` child of it is laid out against the popover rather than
+              the viewport wherever a transform survives on the container. */}
+              <ConfirmLayer isOpen={Boolean(pendingRemoveShot)}>
+                <ConfirmDialog
+                  isOpen
+                  title="Delete screenshot?"
+                  message="This screenshot and the annotations on it will be removed from your feedback."
+                  confirmText="Delete"
+                  cancelText="Keep"
+                  onConfirm={() => {
+                    if (pendingRemoveShot) onRemoveShot(pendingRemoveShot.id);
+                    setPendingRemoveId(null);
+                  }}
+                  onCancel={() => setPendingRemoveId(null)}
+                />
+              </ConfirmLayer>
+              <ConfirmLayer isOpen={isDiscardPending}>
+                <ConfirmDialog
+                  isOpen
+                  title="Discard this draft?"
+                  message="What you wrote and your screenshots, with the marks on them, will be deleted from this browser."
+                  confirmText="Discard"
+                  cancelText="Keep"
+                  onConfirm={discardDraft}
+                  onCancel={() => setIsDiscardPending(false)}
+                />
+              </ConfirmLayer>
+              <ConfirmLayer isOpen={isHidePending}>
+                <ConfirmDialog
+                  isOpen
+                  title="Hide the feedback button?"
+                  message={
+                    'The button will no longer show on LabOS pages. You can turn it on again in Settings → General preferences. You can still give feedback using the "?" menu next to search in the navigation bar.'
+                  }
+                  confirmText="Hide button"
+                  cancelText="Keep"
+                  onConfirm={() => {
+                    setIsHidePending(false);
+                    onHideButton?.();
+                  }}
+                  onCancel={() => setIsHidePending(false)}
+                />
+              </ConfirmLayer>
+
+              {/* LabOS-wide feedback goes to support, not to an app's author. */}
+              {!labosOnly && (
                 <div className={s.postingAs}>
                   <CommentIcon />
                   <span>
@@ -1582,54 +1771,108 @@ export function GiveAiAppFeedbackDialog({
                     LabOS admins
                   </span>
                 </div>
-              </div>
+              )}
+            </div>
 
-              <div className={s.footer}>
-                <div className={s.footerActions}>
-                  {worthKeeping && (
-                    <Button
-                      style="link"
-                      variant="error"
-                      className={s.discardButton}
-                      onClick={() => setIsDiscardPending(true)}
-                    >
-                      Discard
-                    </Button>
-                  )}
+            <div className={s.footer}>
+              {onHideButton && (
+                <button type="button" className={s.hideButton} onClick={() => setIsHidePending(true)}>
+                  <EyeOffIcon />
+                  Hide button
+                </button>
+              )}
+              <div className={clsx(s.footerActions, s.phoneFillRow)}>
+                {worthKeeping && (
                   <Button
-                    style="border"
-                    variant="neutral"
-                    className={s.footerButton}
-                    onClick={onClose}
-                    aria-keyshortcuts="Escape"
+                    style="link"
+                    variant="error"
+                    className={s.discardButton}
+                    onClick={() => setIsDiscardPending(true)}
                   >
-                    Cancel
-                    <kbd className={s.kbd} aria-hidden="true">
-                      Esc
-                    </kbd>
+                    Discard
                   </Button>
-                  <Button
-                    className={s.footerButton}
-                    onClick={onSubmit}
-                    disabled={isPending || isOverLimit}
-                    aria-keyshortcuts={shortcuts.sendAria}
-                  >
-                    {isPending ? 'Sending…' : 'Send feedback'}
-                    <kbd className={clsx(s.kbd, s.kbdOnPrimary)} aria-hidden="true">
-                      {shortcuts.send}
-                    </kbd>
-                  </Button>
-                </div>
+                )}
+                <Button
+                  style="border"
+                  variant="neutral"
+                  className={clsx(s.footerButton, s.phoneFillButton)}
+                  onClick={onClose}
+                  aria-keyshortcuts="Escape"
+                >
+                  Cancel
+                  <kbd className={clsx(s.kbd, s.kbdHint)} aria-hidden="true">
+                    Esc
+                  </kbd>
+                </Button>
+                <Button
+                  className={clsx(s.footerButton, s.phoneFillButton)}
+                  onClick={onSubmit}
+                  disabled={isPending || isOverLimit || !hasMessageText}
+                  aria-keyshortcuts={shortcuts.sendAria}
+                >
+                  {isSending ? 'Sending…' : isRequestedCapture ? 'Capturing…' : 'Send feedback'}
+                  <kbd className={clsx(s.kbd, s.kbdOnPrimary, s.kbdHint)} aria-hidden="true">
+                    {shortcuts.send}
+                  </kbd>
+                </Button>
               </div>
-            </>
+            </div>
+          </>
+        )}
+      </div>
+    </div>
+  );
+
+  return (
+    <>
+      {isDrawer ? (
+        <FeedbackDrawerFrame
+          isOpen={isOpen}
+          wide={isWideShown}
+          hidden={isBusy || collapsed}
+          reserveSpace={Boolean(appUid)}
+          label={title}
+        >
+          {panel}
+        </FeedbackDrawerFrame>
+      ) : (
+        <Modal
+          isOpen={isOpen}
+          onClose={onClose}
+          closeOnBackdropClick={false}
+          /* `pendingRemoveId` is in here but NOT in `isBusy`, which also hides this
+             overlay: while the delete confirmation is up, Escape has to stop
+             reaching this dialog, but the dialog it is asking about must stay
+             visible behind it.
+
+             Without the guard, Escape closes the whole feedback panel and takes
+             the typed draft with it — `Modal` registers its handler on `document`
+             in the capture phase and calls `stopImmediatePropagation`, so nothing
+             the confirmation registers later could ever intercept it. */
+          closeOnEscape={closeOnEscape}
+          overlayClassname={clsx(
+            s.overlay,
+            placement === 'above' && s.overlayAbove,
+            isWide && s.overlayWide,
+            isBusy && s.overlayHidden,
           )}
-        </div>
-      </Modal>
+          overlayStyle={overlayStyle}
+          className={clsx(s.modalContainer, isWide && s.modalContainerWide)}
+        >
+          {panel}
+        </Modal>
+      )}
       {freezeSrc && (
         <RegionSelectOverlay freezeSrc={freezeSrc} onSelect={onCropSelected} onCancel={onRegionSelectCancel} />
       )}
-      {isPickingPart && frameRef && (
-        <LiveRegionOverlay frameRef={frameRef} onSelect={(rect) => void onPartSelected(rect)} onCancel={onPartCancel} />
+      {isPickingPart && (pickViewport || frameRef) && (
+        <LiveRegionOverlay
+          frameRef={frameRef}
+          viewport={pickViewport}
+          scrollApp={scrollApp}
+          onSelect={(rect) => void onPartSelected(rect)}
+          onCancel={onPartCancel}
+        />
       )}
       {cropSrc && (
         <AnnotatorModal
@@ -1640,7 +1883,13 @@ export function GiveAiAppFeedbackDialog({
           initialAnnotations={editingShot?.annotations}
         />
       )}
-      <ShortcutHelp isOpen={shortcutsOpen} onClose={() => setShortcutsOpen(false)} shortcuts={shortcuts} />
+      <ShortcutHelp
+        isOpen={shortcutsOpen}
+        onClose={() => setShortcutsOpen(false)}
+        shortcuts={shortcuts}
+        screenshotAction={canPickLive ? 'Pick a part' : 'Take screenshot'}
+        appHotkeys={showAppPicker}
+      />
     </>
   );
 }
@@ -1649,10 +1898,16 @@ export function ShortcutHelp({
   isOpen,
   onClose,
   shortcuts,
+  screenshotAction = 'Take screenshot',
+  appHotkeys = false,
 }: {
   isOpen: boolean;
   onClose: () => void;
   shortcuts: ShortcutLabels;
+  /** What Ctrl/⌘+Shift+S does on this screen. */
+  screenshotAction?: string;
+  /** The app list is on screen (the AI Apps list). Open it, then move with the arrow keys. */
+  appHotkeys?: boolean;
 }) {
   useEffect(() => {
     if (!isOpen) return;
@@ -1675,7 +1930,15 @@ export function ShortcutHelp({
         [shortcuts.send, 'Give more feedback, once sent'],
         ['Esc', 'Close'],
         [['Tab', shortcuts.prevField], 'Next or previous field'],
-        [shortcuts.screenshot, 'Take screenshot'],
+        [shortcuts.screenshot, screenshotAction],
+        ...(appHotkeys
+          ? ([
+              [shortcuts.appList, 'Open the app list'],
+              ['↑ ↓', 'Move in the open list'],
+              ['Type', 'Find an app in the open list'],
+              [shortcuts.enter, 'Open the list, or choose the highlighted app'],
+            ] as [string, string][])
+          : []),
         [shortcuts.enter, 'Use this part, after a touch or pen drag'],
         ['Esc', 'Cancel picking a part'],
       ],
@@ -1689,7 +1952,6 @@ export function ShortcutHelp({
         ['R', 'Box'],
         ['O', 'Oval'],
         ['A', 'Arrow'],
-        ['C', 'Comment'],
         ['T', 'Text'],
         [shortcuts.enter, 'New line in a label'],
         [shortcuts.send, 'Leave a label, keeping the text'],
@@ -1797,6 +2059,20 @@ function NarrowerIcon() {
     <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden>
       <path
         d="M1.5 8H6.5M9.5 8h5M3.5 5l3 3-3 3M12.5 5l-3 3 3 3"
+        stroke="currentColor"
+        strokeWidth="1.4"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+    </svg>
+  );
+}
+
+function EyeOffIcon() {
+  return (
+    <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden>
+      <path
+        d="M6.6 3.6A6.6 6.6 0 0 1 8 3.5c3.5 0 5.8 3 6.5 4.5a8.6 8.6 0 0 1-1.7 2.4M10.1 10.6A2.8 2.8 0 0 1 5.4 6.9M4.4 4.6C2.9 5.6 1.9 7 1.5 8c.7 1.5 3 4.5 6.5 4.5 1.4 0 2.6-.5 3.6-1.1M2 2l12 12"
         stroke="currentColor"
         strokeWidth="1.4"
         strokeLinecap="round"

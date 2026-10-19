@@ -1,0 +1,147 @@
+@use 'styles/media';
+
+.headerRight {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+/* "4 of 5 requirements": the band is the claim, this is its working. */
+.count {
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--foreground-neutral-secondary, #455468);
+  white-space: nowrap;
+}
+
+/* LAB-2789: the interested member's own words, whole, under their interest
+   press in the network block (LAB-2854). */
+.note {
+  margin: 4px 0 0;
+  padding-left: 10px;
+  border-left: 2px solid var(--border-neutral-subtle, #e2e8f0);
+  font-size: 14px;
+  line-height: 22px;
+  color: var(--foreground-neutral-primary, #0a0c11);
+  white-space: pre-line;
+  overflow-wrap: anywhere;
+}
+
+.blurb {
+  margin: 0;
+  font-size: 14px;
+  line-height: 22px;
+  color: var(--foreground-neutral-primary, #0a0c11);
+}
+
+/* LAB-2854: the prototype's card — a small group caption in a 96px left
+ * column ("Experience" fits on one line), its rows on the right, stacking
+ * above them on a phone. */
+.groups {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.group {
+  display: grid;
+  grid-template-columns: 96px minmax(0, 1fr);
+  gap: 12px;
+  align-items: start;
+
+  @include media.mobile-only {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 2px;
+  }
+}
+
+.groupLabel {
+  margin: 0;
+  font-size: 12px;
+  line-height: 22px;
+  color: var(--foreground-neutral-tertiary, #8897ae);
+}
+
+.list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.item {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  font-size: 14px;
+  line-height: 22px;
+  letter-spacing: -0.2px;
+  color: var(--foreground-neutral-primary, #0a0c11);
+}
+
+/* Met in the primary ink, unmet in the tertiary, and the text fades with it.
+   No hue: green already means Reviewed on this page. */
+.unmet {
+  color: var(--foreground-neutral-tertiary, #8897ae);
+}
+
+.mark {
+  flex: 0 0 16px;
+  height: 22px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+/* A network reason's mark: a fact, not a requirement, so no tick or dash. */
+.dot {
+  width: 4px;
+  height: 4px;
+  border-radius: 50%;
+  background: var(--foreground-neutral-tertiary, #8897ae);
+}
+
+.dash {
+  width: 8px;
+  height: 1.5px;
+  border-radius: 1px;
+  background: currentColor;
+}
+
+.itemText {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+/* The full statement under its short label, in the secondary ink; a miss
+   fades it with its row. */
+.statement {
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--foreground-neutral-secondary, #455468);
+}
+
+.unmet .statement {
+  color: var(--foreground-neutral-tertiary, #8897ae);
+}
+
+.evidence {
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--foreground-neutral-tertiary, #8897ae);
+}
+
+.srOnly {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+}

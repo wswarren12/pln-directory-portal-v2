@@ -433,8 +433,12 @@ export interface NewsfeedHostProps {
   onSignedInChange?: (signedIn: boolean) => void;
   /** Leads the page, above Quick Actions / the signed-out banner (`home-ai-ask`'s field). */
   leadSlot?: ReactNode;
+  /** False hides the Your teams and Events switches; the page stays on their first states (one team, upcoming events). */
+  hostSwitches?: boolean;
   /** Re-ranks the Network Updates heading when the host's lead slot carries the page headline. */
   newsTitleClassName?: string;
+  /** False drops Quick Actions for members (`home-ai-ask`: the field leads instead). The signed-out banner stays. */
+  quickActions?: boolean;
 }
 
 export default function NewsfeedPrototype({
@@ -444,6 +448,8 @@ export default function NewsfeedPrototype({
   onSignedInChange,
   leadSlot,
   newsTitleClassName,
+  hostSwitches = true,
+  quickActions = true,
 }: NewsfeedHostProps = {}) {
   const router = useRouter();
   const [mounted, setMounted] = useState(false);
@@ -1410,7 +1416,7 @@ export default function NewsfeedPrototype({
           </div>
           <span className={clsx(v0.switchNote, local.reviewNote)}>{VIEWER_NOTE[viewer]}</span>
         </div>
-        {signedIn && (
+        {hostSwitches && signedIn && (
           <div className={v0.switchBar}>
             <span className={v0.switchLabel}>Your teams</span>
             <div className={v0.switch} role="tablist" aria-label="How many teams the viewer belongs to">
@@ -1430,24 +1436,26 @@ export default function NewsfeedPrototype({
             <span className={clsx(v0.switchNote, local.reviewNote)}>{TEAMS_NOTE[viewerTeams]}</span>
           </div>
         )}
-        <div className={v0.switchBar}>
-          <span className={v0.switchLabel}>Events</span>
-          <div className={v0.switch} role="tablist" aria-label="Upcoming events in the next 30 days">
-            {EVENTS_OPTIONS.map((opt) => (
-              <button
-                key={opt.value}
-                type="button"
-                role="tab"
-                aria-selected={eventsState === opt.value}
-                className={clsx(v0.switchBtn, eventsState === opt.value && v0.switchBtnActive)}
-                onClick={() => setEventsState(opt.value)}
-              >
-                {opt.label}
-              </button>
-            ))}
+        {hostSwitches && (
+          <div className={v0.switchBar}>
+            <span className={v0.switchLabel}>Events</span>
+            <div className={v0.switch} role="tablist" aria-label="Upcoming events in the next 30 days">
+              {EVENTS_OPTIONS.map((opt) => (
+                <button
+                  key={opt.value}
+                  type="button"
+                  role="tab"
+                  aria-selected={eventsState === opt.value}
+                  className={clsx(v0.switchBtn, eventsState === opt.value && v0.switchBtnActive)}
+                  onClick={() => setEventsState(opt.value)}
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
+            <span className={clsx(v0.switchNote, local.reviewNote)}>{EVENTS_NOTE[eventsState]}</span>
           </div>
-          <span className={clsx(v0.switchNote, local.reviewNote)}>{EVENTS_NOTE[eventsState]}</span>
-        </div>
+        )}
         {reviewExtras}
       </div>
     </div>
@@ -1486,14 +1494,16 @@ export default function NewsfeedPrototype({
               Actions is a row of things only a member can do. */}
           {leadSlot}
           {signedIn ? (
-            <>
-              <div className={v0.qaDesktop}>
-                <QuickActionsMock />
-              </div>
-              <div className={v0.qaMobile}>
-                <MobileQuickActions />
-              </div>
-            </>
+            quickActions && (
+              <>
+                <div className={v0.qaDesktop}>
+                  <QuickActionsMock />
+                </div>
+                <div className={v0.qaMobile}>
+                  <MobileQuickActions />
+                </div>
+              </>
+            )
           ) : (
             <SignedOutBanner teamCount={bannerTeamCount} onSignIn={handleSignIn} />
           )}

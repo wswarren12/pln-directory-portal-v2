@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
 import { usePathname, useRouter, useSearchParams } from 'next/navigation';
+import { useMedia } from 'react-use';
 
 import { useAiAppsAnalytics } from '@/analytics/ai-apps.analytics';
 import { useCurrentUserStore } from '@/services/auth/store';
@@ -441,6 +442,16 @@ export function AiAppDetailPage(props: Props) {
   // Comment mode (prototype `CommentLayer`): the feedback button toggles it; pins
   // are only drawn while it is on. Needs the app's bridge, and a running frame.
   const [commentModeOn, setCommentModeOn] = useState(false);
+  /*
+    Phone (LAB-2796, prototype ai-apps-feedback-drawer): the feedback drawer is the
+    whole screen there, so it can't sit beside the app. "Add a comment" (or a row
+    in the list) puts it aside and the app takes taps, under comment mode's bar;
+    Done brings the list back. Leaving the mode, or a window grown past a phone's,
+    ends it.
+  */
+  const isPhone = useMedia('(max-width: 639px)', false);
+  const [placing, setPlacing] = useState(false);
+  if (placing && (!commentModeOn || !isPhone)) setPlacing(false);
   // Shipped comments stay on the page, faded (prototype), so they're always fetched.
   // While the mode is on, other members' new comments come in without a reload.
   const feedbackPins = useAppFeedbackPins({
@@ -456,8 +467,12 @@ export function AiAppDetailPage(props: Props) {
     if (commentModeOn && overlayScope !== null) void refetchPins();
   }, [commentModeOn, overlayScope, refetchPins]);
   const [openFeedbackPin, setOpenFeedbackPin] = useState<string | null>(null);
-  /* Bumped when the comment card's Feedback tab is chosen: the button opens the written form. */
-  const [feedbackRequest, setFeedbackRequest] = useState(0);
+  /* Bumped when comment mode asks the feedback drawer to close (Esc with nothing left open). */
+  const [drawerCloseRequest, setDrawerCloseRequest] = useState(0);
+  /* Whether comments were available last render; compared below, past the early returns (a hook can't live there). */
+  const [seenCommentModeAvailable, setSeenCommentModeAvailable] = useState(false);
+  /* The feedback drawer's Comments tab body, where comment mode lists the comments. */
+  const [commentsListSlot, setCommentsListSlot] = useState<HTMLDivElement | null>(null);
   const deepLinkHandled = useRef(false);
   // Every comment, Shipped included — the button, the Comment tab and the comments panel
   // show the same total (prototype). One item may carry several pins (older feedback).
@@ -585,6 +600,15 @@ export function AiAppDetailPage(props: Props) {
   // them the feedback button stays today's door (pins or the dialog).
   const commentModeAvailable =
     overlayScope !== null && elementPins.status === 'ready' && frameStatus === 'live' && !showSetupCard;
+  // Comments dropping out ends comment mode: left on, the drawer would reopen by itself on Comments
+  // when they come back. Only the drop counts — the deep link turns the mode on before they arrive.
+  if (seenCommentModeAvailable !== commentModeAvailable) {
+    setSeenCommentModeAvailable(commentModeAvailable);
+    if (!commentModeAvailable) {
+      setCommentModeOn(false);
+      setOpenFeedbackPin(null);
+    }
+  }
 
   // Close a card action; if the deployment modal was opened via the
   // `?settings=deployment` deep link, drop the param so a refresh/back doesn't
@@ -887,7 +911,9 @@ export function AiAppDetailPage(props: Props) {
                   setCommentModeOn(false);
                   setOpenFeedbackPin(null);
                 },
-                feedbackRequest,
+                body: <div ref={setCommentsListSlot} className={s.commentsListSlot} />,
+                closeRequest: drawerCloseRequest,
+                collapsed: placing,
               }
             : undefined
         }
@@ -910,15 +936,14 @@ export function AiAppDetailPage(props: Props) {
           onExit={() => {
             setCommentModeOn(false);
             setOpenFeedbackPin(null);
+            setDrawerCloseRequest((n) => n + 1);
           }}
           elementPins={elementPins}
+          touch={isPhone}
+          placing={placing}
+          onPlacingChange={setPlacing}
           viewerName={currentUser?.name ?? 'You'}
-          commentCount={commentCount}
-          onFeedbackTab={() => {
-            setCommentModeOn(false);
-            setOpenFeedbackPin(null);
-            setFeedbackRequest((n) => n + 1);
-          }}
+          listSlot={commentsListSlot}
           viewer={
             currentUser?.uid
               ? { uid: currentUser.uid, name: currentUser.name ?? 'You', image: currentUser.profileImageUrl ?? null }
