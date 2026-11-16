@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import clsx from 'clsx';
 import Link from 'next/link';
 
@@ -34,7 +34,7 @@ import { TeamDetailsView } from './TeamDetailsView';
 import { TeamInvestorView } from './TeamInvestorView';
 import { TeamContactView } from './TeamContactView';
 import { TeamMembersView } from './TeamMembersView';
-import { TeamContributionsView } from './TeamContributionsView';
+import { TeamEventsSection } from '../member-events-going/TeamEventsSection';
 import { TeamProjectsView } from './TeamProjectsView';
 import { TeamOpenRolesView } from './TeamOpenRolesView';
 import { TeamCandidatesPage, type CandidatesTab } from './TeamCandidatesPage';
@@ -74,6 +74,7 @@ import { ConfirmDialog } from '@/components/core/ConfirmDialog/ConfirmDialog';
 import { NewsEmptyCard } from './NewsEmptyCard';
 import { PostNewsButton } from './PostNewsButton';
 import { deriveDomain } from './newsUrl';
+import { SuggestedRail, SUGGESTED_TEAMS } from '../profile-shared/SuggestedRail';
 import { FollowPill } from '../follow-shared/FollowPill';
 import { FollowToast } from '../follow-shared/FollowToast';
 // Team-level "Request an intro" (LAB-2698): the member profile's press and
@@ -96,14 +97,12 @@ import {
   MOCK_FOCUS_AREAS,
   MOCK_TEAM_FOCUS_AREAS,
   MOCK_PROJECTS,
-  MOCK_CONTRIBUTIONS,
   MOCK_NEWS,
   NEWS_LIKES,
   NEWS_VIEWS,
   NEWS_COMMENT_THREADS,
   MOCK_FOLLOWERS,
   TEAM_FOLLOWER_COUNT,
-  MOCK_TEAM_DEMO_DAY,
   MOCK_TEAM_ROLES,
   MOCK_CANDIDATES,
   MOCK_INTERESTED,
@@ -122,8 +121,13 @@ const NEWS_PREVIEW_COUNT = 3;
 /**
  * `newsCallout` — a host that mounts this page mid-tour (guided-tour) turns the
  * Post news callout off: a tour and a callout on one arrival is two announcements.
+ *
+ * `demoBarExtra` — a host (member-events-going) adds its review switches to this bar.
  */
-export default function TeamProfilePrototype({ newsCallout = true }: { newsCallout?: boolean } = {}) {
+export default function TeamProfilePrototype({
+  newsCallout = true,
+  demoBarExtra,
+}: { newsCallout?: boolean; demoBarExtra?: ReactNode } = {}) {
   // Several reused leaf components are base-ui / client-only (Tooltip, Tag
   // popovers). Gate render on mount so SSR === first client render.
   const [mounted, setMounted] = useState(false);
@@ -633,10 +637,7 @@ export default function TeamProfilePrototype({ newsCallout = true }: { newsCallo
    * are gone. The URL carries the seat so the page builds the same scope.
    */
   const openAiSearch = () =>
-    window.open(
-      teamAiSearchUrl({ view, canSeeCandidates: canSubmitJobs, hasRoles: !!teamRoles }),
-      '_blank',
-    );
+    window.open(teamAiSearchUrl({ view, canSeeCandidates: canSubmitJobs, hasRoles: !!teamRoles }), '_blank');
   /**
    * "Request an intro to <team>" (LAB-2698, reversed back in at the
    * 2026-09-28 standup). The requester — a founder, an operator, a BD person —
@@ -886,6 +887,8 @@ export default function TeamProfilePrototype({ newsCallout = true }: { newsCallo
             placements for View posting. Top of list won, so the group and
             `candidatesLayouts.ts` went — a review switch left up after the
             decision invites it to be re-litigated.) */}
+
+        {demoBarExtra}
       </div>
 
       {candidatesRole && teamRoles ? (
@@ -1112,15 +1115,14 @@ export default function TeamProfilePrototype({ newsCallout = true }: { newsCallo
                 <TeamFocusAreasView team={team} userInfo={null} focusAreas={focusAreas} toggleIsEditMode={() => {}} />
               </DetailsSection>
 
-              {/* Contributions — event-primary tiles; Demo Day featured when present.
-              Muted role tags, settled: the vibrant/muted switch was scaffolding
-              for choosing between them, and it dies with the choice. */}
+              {/* Events — the member profile's Events section, team edition
+              (member-events-going/TeamEventsSection, 2026-11-11): what the team's
+              members are going to, stacked above Contributions as the same cards
+              (month · year tile, city, muted role pills, Demo Day in date order).
+              It replaced the event-primary tile grid + "+N" modal
+              (TeamContributionsView, kept on disk). */}
               <div id="team-contributions" className={local.aiAnchor}>
-                <TeamContributionsView
-                  contributions={MOCK_CONTRIBUTIONS}
-                  demoDay={MOCK_TEAM_DEMO_DAY}
-                  variant="muted"
-                />
+                <TeamEventsSection teamName={team.name ?? 'This team'} />
               </div>
 
               {/* Projects */}
@@ -1129,33 +1131,33 @@ export default function TeamProfilePrototype({ newsCallout = true }: { newsCallo
           </div>
 
           {/* News rail — team-related news (mocked), reusing the homepage NewsCard. */}
-          {showRail && (
-            <aside className={local.rail}>
-              {/* Reserve the Back button's height so the news panel lines up with the
+          <aside className={local.rail}>
+            {/* Reserve the Back button's height so the news panel lines up with the
             team card top (the main column has a Back button above it). */}
-              <div className={local.railBackSpacer} aria-hidden="true">
-                <BackButton to="/prototypes/teams" />
-              </div>
+            <div className={local.railBackSpacer} aria-hidden="true">
+              <BackButton to="/prototypes/teams" />
+            </div>
+            {showRail && (
               <div className={local.newsPanel}>
                 {/* No "(0)" over the empty card — the card already says there is nothing. */}
                 <DetailsSectionHeader
                   title={displayNews.length > 0 ? `${team.name} News (${displayNews.length})` : `${team.name} News`}
                 >
                   {/* The section's own action, in the corner every profile section
-                    keeps for one — only for someone who can post, and only once
-                    there is news: with none, the empty card below is the one
-                    door, and a second one here would open into the same room.
+                      keeps for one — only for someone who can post, and only once
+                      there is news: with none, the empty card below is the one
+                      door, and a second one here would open into the same room.
 
-                    A small filled primary button with a one-time callout (see
-                    PostNewsButton). The placements it went through, for the
-                    record: the sections' link-style HeaderActionBtn here (blue
-                    14px text beside this panel's blue 14px title — "almost
-                    impossible to notice"); a bordered button here (read, but
-                    crowded); a full-width bordered row under the header; an
-                    input-shaped compose prompt in that row (the feed idiom).
-                    The corner won with a filled button and an announcement:
-                    a new feature is found by being announced, not by taking
-                    more of the list. */}
+                      A small filled primary button with a one-time callout (see
+                      PostNewsButton). The placements it went through, for the
+                      record: the sections' link-style HeaderActionBtn here (blue
+                      14px text beside this panel's blue 14px title — "almost
+                      impossible to notice"); a bordered button here (read, but
+                      crowded); a full-width bordered row under the header; an
+                      input-shaped compose prompt in that row (the feed idiom).
+                      The corner won with a filled button and an announcement:
+                      a new feature is found by being announced, not by taking
+                      more of the list. */}
                   {canPost && displayNews.length > 0 && (
                     <PostNewsButton
                       teamName={team.name ?? 'this team'}
@@ -1186,26 +1188,27 @@ export default function TeamProfilePrototype({ newsCallout = true }: { newsCallo
                   ))}
                 </div>
                 {/* The rail's two exits, paired on one row. They're deliberately not
-              interchangeable: "View all news" stays inside this team (the modal
-              is its own archive), while "All network updates" leaves for the home feed
-              (which carries forum/events/Demo Day too — not just team news; "all"
-              is the word marking that widening, and the ↗ carries "elsewhere")
-              — hence the ↗ and the quieter neutral text against the blue. When
-              there's no archive to open, the remaining button takes the row. */}
+                interchangeable: "View all news" stays inside this team (the modal
+                is its own archive), while "All network updates" leaves for the home feed
+                (which carries forum/events/Demo Day too — not just team news; "all"
+                is the word marking that widening, and the ↗ carries "elsewhere")
+                — hence the ↗ and the quieter neutral text against the blue. When
+                there's no archive to open, the remaining button takes the row. */}
                 <div className={local.newsFooter}>
                   {hasMore && (
                     <button type="button" className={local.viewAll} onClick={() => openNewsFeed()}>
                       View all news ({displayNews.length})
                     </button>
                   )}
-                  <Link href="/prototypes/newsfeed" prefetch={false} className={local.viewFeed}>
+                  <Link href="/prototypes/homepage?state=signed-in&view=news" prefetch={false} className={local.viewFeed}>
                     All network updates
                     <ArrowUpRightIcon aria-hidden="true" />
                   </Link>
                 </div>
               </div>
-            </aside>
-          )}
+            )}
+            <SuggestedRail kind="team" items={SUGGESTED_TEAMS} className={local.suggestedCard} />
+          </aside>
 
           {/* The team's full archive. Mobile gets a full-screen page
           (Notifications-style), desktop a modal with its own scroll.

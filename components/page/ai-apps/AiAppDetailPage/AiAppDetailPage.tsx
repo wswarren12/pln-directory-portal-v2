@@ -42,6 +42,13 @@ import { FloatingFeedbackButton } from '../components/FloatingFeedbackButton';
 import { CommentMode, normalizeAppPath, useElementPins } from '../components/element-pins';
 import { AiAppTagChips } from '../components/AiAppTagChips';
 import { LockIcon } from '../AiAppsPage/components/ManageAccessModal/icons';
+import {
+  dropDeniedAppParamsFromAddressBar,
+  initialAppRoute,
+  mirroredAppUrl,
+  readAppRouteMessage,
+  resolveAppPath,
+} from '../utils/appRoute';
 
 import { AppSecretsPanel } from './components/AppSecretsPanel';
 
@@ -74,116 +81,6 @@ const LIVENESS_MAX_ATTEMPTS = 90;
  * frame captures a raw gateway error page (504) while the container starts.
  */
 type FrameStatus = 'checking' | 'live' | 'down';
-
-/**
- * Sent by the embedded app (starter kit ≥1.10) on load and on every in-app
- * navigation: `{ type, path, title }`. The frame is cross-origin, so this is
- * the only way to learn which subpage is open. Kits ≥1.14 send pathname +
- * query (never the hash), addressed to this origin. Kits 1.12–1.13 sent the
- * pathname only; kits 1.10–1.11 sent pathname + query + hash to `'*'`. The
- * listener drops the hash, reserved portal params, and secret-like query keys
- * no matter what the sender included.
- */
-const APP_ROUTE_MESSAGE = 'pln-ai-app:route';
-const MAX_APP_PATH_LENGTH = 2048;
-const MAX_APP_TITLE_LENGTH = 200;
-
-/**
- * Portal-owned keys on this page's query string. They stay on the parent URL
- * and are never forwarded into the iframe (`?settings=deployment` opens a
- * LabOS modal; `path` is the legacy deep-link param; `feedback=<uid>` opens
- * that feedback's pins on the page).
- */
-const RESERVED_PORTAL_PARAMS = new Set(['settings', 'path', 'feedback']);
-
-/**
- * Exact, case-insensitive. These names are where OAuth callbacks (`?code=`),
- * magic links and tokens land — they must not be mirrored into a shareable
- * URL or replayed as the iframe's initial query. `state` is ordinary UI state
- * in apps, so it is not listed.
- */
-const DENIED_APP_PARAMS = new Set([
-  'code',
-  'token',
-  'access_token',
-  'id_token',
-  'refresh_token',
-  'secret',
-  'client_secret',
-  'key',
-  'api_key',
-  'apikey',
-  'auth',
-  'authorization',
-  'password',
-  'passwd',
-  'pwd',
-  'jwt',
-  'bearer',
-  'otp',
-]);
-
-function isReservedPortalParam(key: string): boolean {
-  return RESERVED_PORTAL_PARAMS.has(key.toLowerCase());
-}
-
-function isDeniedAppParam(key: string): boolean {
-  return DENIED_APP_PARAMS.has(key.toLowerCase());
-}
-
-/** App-owned query string: reserved portal keys and the secret denylist are dropped. */
-function filterAppSearch(params: URLSearchParams): string {
-  const kept = new URLSearchParams();
-  for (const [key, value] of params) {
-    if (isReservedPortalParam(key) || isDeniedAppParam(key)) continue;
-    kept.append(key, value);
-  }
-  const qs = kept.toString();
-  return qs ? `?${qs}` : '';
-}
-
-// Accepts only a path on the app's own origin; the origin comparison rejects
-// `//host`, absolute URLs, backslashes and non-http schemes in one go.
-// Returns pathname + safe query. The hash is never kept.
-function resolveAppPath(appOrigin: string, raw: unknown): string | null {
-  if (typeof raw !== 'string' || !raw || raw.length > MAX_APP_PATH_LENGTH) return null;
-  try {
-    const url = new URL(raw, appOrigin);
-    if (url.origin !== appOrigin) return null;
-    const path = `${url.pathname}${filterAppSearch(url.searchParams)}`;
-    if (path.length > MAX_APP_PATH_LENGTH) return null;
-    return path;
-  } catch {
-    return null;
-  }
-}
-
-/** Pathname segment plus the query captured on first load, if either is present. */
-function initialAppRoute(path: string | null, search: string): string | null {
-  if (!path && !search) return null;
-  return `${path ?? '/'}${search}`;
-}
-
-/**
- * Parent query after a route report: the app's filtered params, then reserved
- * portal params copied from the current address bar so they win and survive
- * an in-app navigation that reports no query.
- */
-function parentSearchForAppRoute(appPath: string): string {
-  const merged = new URLSearchParams(new URL(appPath, 'https://placeholder.invalid').search);
-  for (const [key, value] of new URLSearchParams(window.location.search)) {
-    if (isReservedPortalParam(key)) merged.append(key, value);
-  }
-  const qs = merged.toString();
-  return qs ? `?${qs}` : '';
-}
-
-function mirroredAppUrl(basePath: string, appPath: string): string {
-  const queryAt = appPath.indexOf('?');
-  const appPathname = queryAt === -1 ? appPath : appPath.slice(0, queryAt);
-  const segment = appPathname === '/' ? '' : appPathname;
-  return `${basePath}${segment}${parentSearchForAppRoute(appPath)}`;
-}
 
 export function AiAppDetailPage(props: Props) {
   const { uid, basePath } = props;
@@ -224,7 +121,8 @@ export function AiAppDetailPage(props: Props) {
   const [showDetails, setShowDetails] = useState(false);
   // Bumped by "Try again" to restart the polling effect after it gave up.
   const [retryToken, setRetryToken] = useState(0);
-  const [previewEnv, setPreviewEnv] = useState<AiAppTargetEnvironment>('prod');
+  // null = the viewer has not used the environment switch; the page picks the starting one.
+  const [chosenEnv, setChosenEnv] = useState<AiAppTargetEnvironment | null>(null);
   // Result of the liveness polling, tagged with the generation it probed. A new
   // generation (fresh deploy or retry) makes the derived status fall back to
   // 'checking' without the effect having to reset any state synchronously.
@@ -298,7 +196,13 @@ export function AiAppDetailPage(props: Props) {
   const previewRow = app?.deployments?.preview ?? null;
   const canOpenPreview = !!previewRow && !!app?.canViewPreview;
   const previewTargetRow = app ? aiAppTarget(app, 'preview') : null;
-  const selectedEnv = canOpenPreview ? previewEnv : 'prod';
+  const prodUrl = prodTarget?.url ?? app?.url ?? null;
+  // A Production draft nothing was ever deployed from: the setup view is its page.
+  const prodAwaitsFirstDeploy = app?.status === 'DRAFT' && !prodUrl;
+  // An app that only exists on Preview opens there instead of on an empty Production.
+  const startingEnv: AiAppTargetEnvironment =
+    !prodUrl && !prodAwaitsFirstDeploy && previewTargetRow?.url ? 'preview' : 'prod';
+  const selectedEnv = canOpenPreview ? (chosenEnv ?? startingEnv) : 'prod';
   const previewTarget = selectedEnv === 'preview' ? previewTargetRow : prodTarget;
   const appUrl = previewTarget?.url ?? (selectedEnv === 'prod' ? (app?.url ?? null) : null);
   const appOrigin = useMemo(() => {
@@ -344,16 +248,7 @@ export function AiAppDetailPage(props: Props) {
   // A pasted link can already carry `?code=` / `?token=`. Drop those before the
   // app reports a route so they don't sit in the address bar.
   useEffect(() => {
-    const params = new URLSearchParams(window.location.search);
-    let removed = false;
-    for (const key of [...params.keys()]) {
-      if (!isDeniedAppParam(key)) continue;
-      params.delete(key);
-      removed = true;
-    }
-    if (!removed) return;
-    const qs = params.toString();
-    window.history.replaceState(null, '', `${window.location.pathname}${qs ? `?${qs}` : ''}`);
+    dropDeniedAppParamsFromAddressBar();
   }, []);
 
   // A server render has no window, and useState does not re-run on hydration.
@@ -369,13 +264,11 @@ export function AiAppDetailPage(props: Props) {
     if (!appOrigin) return;
 
     const onMessage = (event: MessageEvent) => {
-      if (event.origin !== appOrigin || event.source !== iframeRef.current?.contentWindow) return;
-      if (event.data?.type !== APP_ROUTE_MESSAGE) return;
+      const report = readAppRouteMessage(event, appOrigin, iframeRef.current?.contentWindow);
+      if (!report) return;
+      setAppPageTitle(report.title);
 
-      const title = typeof event.data.title === 'string' ? event.data.title.trim().slice(0, MAX_APP_TITLE_LENGTH) : '';
-      setAppPageTitle(title || null);
-
-      const path = resolveAppPath(appOrigin, event.data.path);
+      const { path } = report;
       if (!path) return;
       appPathRef.current = path;
       setCurrentAppPath(path);
@@ -581,7 +474,9 @@ export function AiAppDetailPage(props: Props) {
     );
   }
 
-  if ((!isLoading && !appUrl) || !app) {
+  // An app with no address yet (never deployed) still exists — only a missing
+  // or deleted one is "not found".
+  if (!app || app.status === 'DELETED') {
     return <div className={s.state}>App not found.</div>;
   }
 
@@ -594,7 +489,8 @@ export function AiAppDetailPage(props: Props) {
   // for a deploy in progress or failed with nothing serving — a 'warning'
   // failure (previous revision still up) renders the normal layout instead.
   const showSetupCard =
-    selectedEnv !== 'preview' && (needsSetup || (deployFailed && failureKind !== 'warning') || deployInProgress);
+    selectedEnv !== 'preview' &&
+    (needsSetup || prodAwaitsFirstDeploy || (deployFailed && failureKind !== 'warning') || deployInProgress);
 
   // Comment mode needs the app's bridge (kit 1.15+) and a running frame; without
   // them the feedback button stays today's door (pins or the dialog).
@@ -712,6 +608,19 @@ export function AiAppDetailPage(props: Props) {
       );
     }
 
+    if (!appUrl && !isRedeploying) {
+      return (
+        <div className={s.frameState}>
+          <div className={s.progress}>
+            <p className={s.progressTitle}>Production is not deployed yet</p>
+            {canOpenPreview && (
+              <p className={s.progressText}>Switch to Preview, or open settings to deploy this environment.</p>
+            )}
+          </div>
+        </div>
+      );
+    }
+
     if (isRedeploying) {
       return (
         <div className={s.frameState}>
@@ -796,7 +705,7 @@ export function AiAppDetailPage(props: Props) {
               onClick={() => {
                 if (selectedEnv === 'prod') return;
                 analytics.onEnvironmentSelected({ environment: 'prod', surface: 'detail' });
-                setPreviewEnv('prod');
+                setChosenEnv('prod');
               }}
             >
               Production
@@ -809,7 +718,7 @@ export function AiAppDetailPage(props: Props) {
               onClick={() => {
                 if (selectedEnv === 'preview') return;
                 analytics.onEnvironmentSelected({ environment: 'preview', surface: 'detail' });
-                setPreviewEnv('preview');
+                setChosenEnv('preview');
               }}
             >
               Preview

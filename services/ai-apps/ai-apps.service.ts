@@ -4,7 +4,7 @@ import { logTimestampSortValue } from '@/services/ai-apps/ai-apps-logs.utils';
 const AI_APPS_API_URL = `${process.env.DIRECTORY_API_URL}/v1/ai-apps`;
 
 /** Keep in sync with the status set the web-api emits (LAB-2101). */
-export type AiAppStatus = 'DRAFT' | 'DEPLOYING' | 'READY' | 'ERROR';
+export type AiAppStatus = 'IN_DEVELOPMENT' | 'DRAFT' | 'DEPLOYING' | 'READY' | 'ERROR' | 'DELETING' | 'DELETED';
 
 /**
  * What is actually serving traffic — independent of whether the last deploy
@@ -369,6 +369,35 @@ export async function fetchAiApps(): Promise<AiApp[]> {
   }
 
   return response.json();
+}
+
+/**
+ * An app a directory admin published to a wider group of members (LAB-3200).
+ * Those members have no `ai_apps.read`, so this is everything LabOS knows about
+ * the app for them: enough for a More menu entry and the embedded frame.
+ */
+export interface PublishedAiApp {
+  uid: string;
+  appId: string;
+  name: string;
+  description: string | null;
+  url: string;
+}
+
+/**
+ * Live apps published to the requester; empty for most members. Throws on a
+ * failed request so a background refetch keeps the last good list instead of
+ * dropping an open app — `usePublishedAiApps` reads a failure as "none".
+ */
+export async function fetchPublishedAiApps(): Promise<PublishedAiApp[]> {
+  const response = await customFetch(`${AI_APPS_API_URL}/published`, { method: 'GET' }, true);
+
+  if (!response?.ok) {
+    throw new Error(`Failed to load published AI Apps: ${response?.status ?? 'no response'}`);
+  }
+
+  const body = await response.json();
+  return Array.isArray(body?.apps) ? body.apps : [];
 }
 
 /**
